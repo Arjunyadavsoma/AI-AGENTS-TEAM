@@ -307,3 +307,34 @@ approvable workflow. Approvals expire (default 24h, hard max 7 days) —
 stale approvals never gate-pass. Secret-shaped descriptions are rejected
 from approval requests. The Provider Hub carries an Approvals panel
 (pending list, approve/deny, audit-verified badge).
+
+## Phase 9a — API Key Vault (Settings → AI Providers)
+
+A company settings page (the `companySettingsPage` slot, requiring the
+`instance.settings.register` capability) that EXTENDS the host's secret
+vault — never a competing vault. Credential values are created directly in
+the Paperclip vault (POST /companies/:id/secrets: AES-256-GCM at rest, per-
+encryption IVs, `local_encrypted_v1` versioned ciphertext, master key
+outside the database) and bound to this plugin as secret_ref entries in its
+company-scoped configuration; the plugin stores references and masked
+previews only.
+
+- Add: the raw key goes once, from the form, straight to the vault creation
+  endpoint (never plugin storage, browser storage, URLs or logs); the plugin
+  config receives only the vault reference; the key is never retrievable
+  afterwards.
+- List: provider, label, masked preview (server-side, `gsk_••••••••9xK2`
+  format), status, quota scope/pool, last test, created/updated dates.
+- Test connection: resolves + decrypts the credential in memory, calls the
+  provider's minimal endpoint with a strict timeout, normalizes the result
+  (successful / authentication failed / invalid or revoked / rate limit /
+  provider unavailable / timeout) and updates the status — never a false
+  positive from key presence alone.
+- Delete: confirmation, unbind (the binding row drops immediately — a
+  running worker's next resolution fails closed without a restart) and
+  optional full vault-secret deletion.
+- Rotate: guided add-replacement → test → activate → revoke-old sequence
+  with rollback before the old-key revocation.
+- Live config application: company-scoped config does NOT reach worker
+  setup — the service holder re-reads ctx.config per request (bridged
+  companyId) and rebuilds when the credential bindings change.

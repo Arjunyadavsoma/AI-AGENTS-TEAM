@@ -220,3 +220,14 @@ serves the approval center panel (requests + tamper-evident audit status).
 `runtime.approvalStorePath` (default ~/.paperclip/awp/approvals.json)
 persists requests and the chained, sealed audit trail (atomic writes,
 owner-only permissions).
+
+## Phase 9a — API Key Vault
+
+Settings → AI Providers → API Key Vault (company settings page). The vault
+page manages provider credentials end-to-end: create (values go only to the
+host vault — AES-256-GCM at rest), masked listing with lifecycle metadata,
+real test connections, deletion (unbind + optional secret removal) and
+guided rotation. The plugin's company-scoped config carries secret_ref
+bindings only; the worker re-reads config per request so credential changes
+apply without restarts. The approval signing secret binds the same way
+(approvals.signingSecretRef, format secret-ref).
