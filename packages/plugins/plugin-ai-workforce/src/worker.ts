@@ -94,7 +94,14 @@ const plugin = definePlugin({
       const companyId = typeof params["companyId"] === "string" ? params["companyId"].trim() : "";
       if (companyId === "") return service;
       try {
-        const companyConfig = await ctx.config.get(companyId);
+        // A company with no saved config yet: degrade to the env bridge
+        // (same contract as the holder's guarded read) instead of erroring.
+        let companyConfig: Record<string, unknown> = {};
+        try {
+          companyConfig = await ctx.config.get(companyId);
+        } catch {
+          companyConfig = {};
+        }
         const next = loadPlatformConfig({ env: process.env, hostConfig: companyConfig });
         const signature = JSON.stringify(next.credentials);
         if (signature !== credentialSignature) {
@@ -414,7 +421,12 @@ const plugin = definePlugin({
         const companyId = typeof params["companyId"] === "string" ? params["companyId"].trim() : "";
         if (companyId === "" || !approvalService) return approvalService;
         try {
-          const companyConfig = await ctx.config.get(companyId);
+          let companyConfig: Record<string, unknown> = {};
+          try {
+            companyConfig = await ctx.config.get(companyId);
+          } catch {
+            companyConfig = {}; // no saved config yet — default approval policy applies
+          }
           const nextApprovals = (companyConfig["approvals"] ?? {}) as { signingSecretRef?: unknown };
           const signature = JSON.stringify(nextApprovals);
           if (signature !== approvalConfigSignature) {
