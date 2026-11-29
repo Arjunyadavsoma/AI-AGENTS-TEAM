@@ -369,3 +369,21 @@ plugin-scoped and rejected cross-plugin. Worker actions: queue-enqueue,
 queue-drain, queue-dead-letter, backup-create, backup-restore; the
 queue-stats data key feeds real depth/in-flight/dead-letter counters to the
 operations dashboard.
+
+## Phase 11 — security hardening
+
+The SSRF guard (src/security/ssrf.ts) protects every research retrieval:
+non-http(s) schemes, loopback, private (10/8, 172.16/12, 192.168/16, fc00::/7),
+link-local (169.254/16 incl. cloud metadata, fe80::/10), CGNAT, IPv4-mapped
+IPv6, and internal-suffix hostnames are refused BEFORE any fetch — in the
+research service (all backends) and the SearXNG direct-retrieval path.
+DNS-rebinding at fetch time remains a host-level residual (documented).
+The security suite (src/security/security.test.ts) additionally verifies:
+SQL-injection payloads through the memory store stay inert parameterized
+content with company isolation intact (real embedded Postgres); the UI
+bundle never uses raw-HTML injection; and every externally reachable
+surface (provider snapshot, routing, vault, operations) stays redacted
+under adversarial probes. Fail-closed behavior on malformed/missing secret
+bindings, expired approvals, revoked authorizations, provider downtime,
+rate limiting, duplicate tasks after restart, and unauthorized company
+access are covered by the per-phase suites (all green in the full run).

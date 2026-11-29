@@ -112,7 +112,13 @@ export class ResearchService {
     // ── Parallel retrieval (failed sources recovered, recorded). ───────────
     const candidates = [...byNormalizedUrl.values()].slice(0, maxSources);
     const retrieved = await Promise.allSettled(
-      candidates.map(async ({ item, foundBy }) => ({ item, foundBy, document: await backend.retrieve(item.url) })),
+      candidates.map(async ({ item, foundBy }) => {
+        // SSRF guard before ANY backend retrieval — internal targets are
+        // refused regardless of the backend transport (Phase 11).
+        const { assertExternalHttpUrl } = await import("../security/ssrf.js");
+        assertExternalHttpUrl(item.url);
+        return { item, foundBy, document: await backend.retrieve(item.url) };
+      }),
     );
     const duplicates: ResearchRecord["duplicates"] = [];
     const sources: RetrievedSource[] = [];

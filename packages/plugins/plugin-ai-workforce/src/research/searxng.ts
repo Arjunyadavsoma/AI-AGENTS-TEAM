@@ -59,6 +59,10 @@ export class SearxngResearchBackend implements ResearchBackend {
   }
 
   async retrieve(url: string): Promise<{ url: string; title: string; content: string }> {
+    // SSRF guard: search results are user-influenced URLs — internal targets
+    // are refused before any fetch (Phase 11).
+    const { assertExternalHttpUrl } = await import("../security/ssrf.js");
+    assertExternalHttpUrl(url);
     let response: Response;
     try {
       response = await this.fetchImpl(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
