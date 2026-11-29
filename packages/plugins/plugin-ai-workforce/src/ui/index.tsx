@@ -1,0 +1,253 @@
+import { useState, type CSSProperties } from "react";
+import { usePluginAction, usePluginData, type PluginPageProps } from "@paperclipai/plugin-sdk/ui";
+
+/**
+ * Provider Hub (Phase 3): the administration page for the multi-provider AI
+ * hub. Reads provider snapshots via the plugin bridge (real backend data:
+ * activation state, credential status — masked only —, health, models, quota
+ * scope, verification) and triggers real backend actions: test connection,
+ * enable/disable (audited operator action), refresh models. No API keys are
+ * ever displayed.
+ */
+
+interface ProviderSummaryView {
+  providerId: string;
+  displayName: string;
+  credentialClass: string;
+  freeTierStatus: string;
+  paymentRequired: boolean;
+  enabled: boolean;
+  enabledBy: string;
+  credential: { configured: boolean; maskedPreview: string | null; reference: string };
+  health: { state: string; lastErrorCategory?: string | null };
+  models: { total: number; freeTierEligible: number };
+  quotaScope: { level: string; description: string };
+  dataUseTerms: { trainsOnContent: string | boolean; summary: string };
+  verification: { verifiedAt: string; docsUrl: string };
+  paidAuthorization: { authorized: boolean; reason?: string } | null;
+  notes: string[];
+}
+
+interface SnapshotView {
+  generatedAt: string;
+  providers: ProviderSummaryView[];
+}
+
+const CLASS_BADGES: Record<string, string> = {
+  free: "#1a7f37",
+  "free-local": "#6b7280",
+  paid: "#b35900",
+  unknown: "#9a6700",
+};
+
+export function ProviderHubPage(_props: PluginPageProps) {
+  const providersQuery = usePluginData<SnapshotView>("providers", {});
+  const testConnection = usePluginAction("test-connection");
+  const setProviderEnabled = usePluginAction("set-provider-enabled");
+  const refreshModels = usePluginAction("refresh-models");
+  const [pending, setPending] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<string | null>(null);
+
+  async function run(
+    label: string,
+    action: (params: Record<string, unknown>) => Promise<unknown>,
+    params: Record<string, unknown>,
+  ): Promise<void> {
+    setPending(label);
+    setMessage(null);
+    try {
+      const result = (await action(params)) as { ok?: boolean; detail?: string; enabled?: boolean } | undefined;
+      const detail =
+        result && typeof result.ok === "boolean"
+          ? `${result.ok ? "ok" : "failed"}${result.detail ? ` — ${result.detail}` : ""}`
+          : result && typeof result.enabled === "boolean"
+            ? `enabled: ${result.enabled}`
+            : "done";
+      setMessage(`${label}: ${detail}`);
+      await providersQuery.refresh?.();
+    } catch (error) {
+      setMessage(`${label} failed: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      setPending(null);
+    }
+  }
+
+  const providers = providersQuery.data?.providers ?? [];
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16, padding: 16, fontFamily: "inherit" }}>
+      <header
+        style={{
+          display: "flex",
+          flexWrap: "wrap",
+          gap: 8,
+          alignItems: "baseline",
+          justifyContent: "space-between",
+        }}
+      >
+        <h2 style={{ margin: 0, fontSize: 20 }}>Provider Hub — AI Workforce Platform</h2>
+        <button onClick={() => void providersQuery.refresh?.()} disabled={providersQuery.loading} style={buttonStyle}>
+          {providersQuery.loading ? "Loading…" : "Refresh"}
+        </button>
+      </header>
+
+      {providersQuery.error ? (
+        <div role="alert" style={{ ...panelStyle, borderColor: "#cf222e" }}>
+          Failed to load providers: {String(providersQuery.error)}
+        </div>
+      ) : null}
+      {message ? <div style={panelStyle}>{message}</div> : null}
+
+      <p style={{ margin: 0, color: "#57606a", fontSize: 13 }}>
+        {providers.length} verified providers · facts verified 2026-11-29 from official documentation · paid providers
+        stay disabled by default and require explicit, signed authorization before any paid request.
+      </p>
+
+      <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        {providers.map((provider) => (
+          <article key={provider.providerId} style={cardStyle}>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+              <strong style={{ fontSize: 15 }}>{provider.displayName}</strong>
+              <span style={{ ...badgeStyle, background: CLASS_BADGES[provider.freeTierStatus] ?? "#6b7280" }}>
+                {provider.freeTierStatus}
+              </span>
+              {provider.credentialClass === "paid" ? (
+                <span style={{ ...badgeStyle, background: "#b35900" }}>paid · authorization required</span>
+              ) : null}
+              <span style={{ ...badgeStyle, background: provider.enabled ? "#1a7f37" : "#6e7781" }}>
+                {provider.enabled ? "enabled" : "disabled"}
+              </span>
+              <span style={{ ...badgeStyle, background: "#0969da" }}>{provider.health.state}</span>
+              <span style={{ marginLeft: "auto", color: "#57606a", fontSize: 12 }}>
+                quota: {provider.quotaScope.level} · verified {provider.verification.verifiedAt}
+              </span>
+            </div>
+
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 16, marginTop: 8, fontSize: 13, color: "#333" }}>
+              <span>
+                credential:{" "}
+                {provider.credential.configured
+                  ? (provider.credential.maskedPreview ?? "configured")
+                  : `not configured (${provider.credential.reference})`}
+              </span>
+              <span>
+                models: {provider.models.total} ({provider.models.freeTierEligible} free-tier)
+              </span>
+              <span>
+                trains on content:{" "}
+                {provider.dataUseTerms.trainsOnContent === true
+                  ? "yes (free tier)"
+                  : provider.dataUseTerms.trainsOnContent === false
+                    ? "no"
+                    : "unknown"}
+              </span>
+            </div>
+
+            {provider.paidAuthorization && !provider.paidAuthorization.authorized ? (
+              <div style={{ marginTop: 8, fontSize: 12, color: "#b35900" }}>
+                paid authorization: {provider.paidAuthorization.reason ?? "not granted"} — grant via the
+                paid-authorization CLI before any paid use
+              </div>
+            ) : null}
+
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 12 }}>
+              <button
+                style={buttonStyle}
+                disabled={pending !== null}
+                onClick={() =>
+                  void run("test-connection", testConnection, { providerId: provider.providerId })
+                }
+              >
+                {pending === "test-connection" ? "Testing…" : "Test connection"}
+              </button>
+              <button
+                style={buttonStyle}
+                disabled={pending !== null}
+                onClick={() =>
+                  void run("set-provider-enabled", setProviderEnabled, {
+                    providerId: provider.providerId,
+                    enabled: !provider.enabled,
+                  })
+                }
+              >
+                {provider.enabled ? "Disable" : "Enable"}
+              </button>
+              <button
+                style={buttonStyle}
+                disabled={pending !== null}
+                onClick={() =>
+                  void run("refresh-models", refreshModels, { providerId: provider.providerId })
+                }
+              >
+                Refresh models
+              </button>
+              <button
+                style={linkStyle}
+                onClick={() => setExpanded(expanded === provider.providerId ? null : provider.providerId)}
+              >
+                {expanded === provider.providerId ? "Hide details" : "Details"}
+              </button>
+            </div>
+
+            {expanded === provider.providerId ? (
+              <div style={{ marginTop: 12, borderTop: "1px solid #d0d7de", paddingTop: 12, fontSize: 13 }}>
+                <p style={{ marginTop: 0 }}>{provider.quotaScope.description}</p>
+                <p>{provider.dataUseTerms.summary}</p>
+                {provider.notes.length > 0 ? (
+                  <ul style={{ margin: 0, paddingLeft: 18 }}>
+                    {provider.notes.map((note, index) => (
+                      <li key={index}>{note}</li>
+                    ))}
+                  </ul>
+                ) : null}
+                <a href={provider.verification.docsUrl} target="_blank" rel="noreferrer">
+                  Official documentation
+                </a>
+              </div>
+            ) : null}
+          </article>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+const cardStyle: CSSProperties = {
+  border: "1px solid #d0d7de",
+  borderRadius: 8,
+  padding: 14,
+  background: "#fff",
+};
+
+const panelStyle: CSSProperties = {
+  border: "1px solid #d0d7de",
+  borderRadius: 8,
+  padding: 10,
+  background: "#f6f8fa",
+  fontSize: 13,
+};
+
+const badgeStyle: CSSProperties = {
+  color: "#fff",
+  borderRadius: 999,
+  fontSize: 11,
+  padding: "2px 8px",
+};
+
+const buttonStyle: CSSProperties = {
+  border: "1px solid #d0d7de",
+  borderRadius: 6,
+  background: "#f6f8fa",
+  padding: "4px 10px",
+  fontSize: 13,
+  cursor: "pointer",
+};
+
+const linkStyle: CSSProperties = {
+  ...buttonStyle,
+  background: "transparent",
+  border: "none",
+  color: "#0969da",
+  textDecoration: "underline",
+};

@@ -1,7 +1,7 @@
 {
   "name": "@paperclipai/plugin-ai-workforce",
-  "version": "0.1.0",
-  "description": "AI Workforce Platform plugin: provider hub, quota-aware routing, classification-gated shared memory, research tooling and workforce collaboration. Phase 2 foundation: configuration, data-classification policy and Neon/pgvector database checks.",
+  "version": "0.2.0",
+  "description": "AI Workforce Platform plugin: provider hub, quota-aware routing, classification-gated shared memory, research tooling and workforce collaboration. Phase 3: multi-provider AI hub with seven verified adapters, model registry, health tracking, fail-closed paid authorization and the Provider Hub admin page.",
   "type": "module",
   "private": true,
   "exports": {
@@ -9,14 +9,16 @@
   },
   "paperclipPlugin": {
     "manifest": "./dist/manifest.js",
-    "worker": "./dist/worker.js"
+    "worker": "./dist/worker.js",
+    "ui": "./dist/ui/"
   },
   "scripts": {
     "prebuild": "pnpm --filter @paperclipai/plugin-sdk ensure-build-deps",
     "build": "tsc",
     "clean": "rm -rf dist",
     "typecheck": "pnpm --filter @paperclipai/plugin-sdk ensure-build-deps && tsc --noEmit",
-    "local-ci": "bash scripts/local-ci.sh"
+    "local-ci": "bash scripts/local-ci.sh",
+    "awp:paid-auth": "node dist/paid-authorization/cli.js"
   },
   "dependencies": {
     "@paperclipai/plugin-sdk": "workspace:*",
@@ -25,9 +27,16 @@
   "devDependencies": {
     "@paperclipai/db": "workspace:*",
     "@types/node": "^24.0.0",
+    "@types/react": "^19.2.18",
+    "@types/react-dom": "^19.2.5",
     "postgres": "^3.4.9",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8",
     "typescript": "^7.0.2",
     "vitest": "^5.0.3"
+  },
+  "peerDependencies": {
+    "react": ">=18"
   },
   "engines": {
     "node": ">=24.11.0"

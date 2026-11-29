@@ -4,13 +4,14 @@ import type { PaperclipPluginManifestV1 } from "@paperclipai/plugin-sdk";
  * Stable plugin ID used by host registration and namespacing.
  */
 const PLUGIN_ID = "paperclip.ai-workforce";
-const PLUGIN_VERSION = "0.1.0";
+const PLUGIN_VERSION = "0.2.0";
+const PROVIDER_HUB_ROUTE = "/ai-workforce/providers";
 
 /**
- * Phase 2 foundation manifest. Deliberately minimal: the plugin declares no
- * capabilities yet — each later phase adds exactly the capabilities it
- * implements (provider hub, routing, memory, research, workforce, approvals,
- * observability). Hosts can load the worker; it registers nothing.
+ * Phase 3 manifest: the Provider Hub registers a page (the admin UI) and uses
+ * outbound HTTP for provider calls (host-enforced via ctx.http.fetch). Still
+ * no agent tools, apps or jobs — later phases declare exactly what they
+ * implement.
  */
 const manifest: PaperclipPluginManifestV1 = {
   id: PLUGIN_ID,
@@ -18,12 +19,24 @@ const manifest: PaperclipPluginManifestV1 = {
   version: PLUGIN_VERSION,
   displayName: "AI Workforce Platform",
   description:
-    "Platform services for the AI workforce: provider hub, quota-aware routing, classification-gated shared memory, research tooling and workforce collaboration. Phase 2 ships the foundation: configuration, data-classification policy and Neon/pgvector database checks.",
+    "Platform services for the AI workforce. Phase 3 ships the multi-provider AI hub: seven verified provider adapters, the model registry, health tracking with circuit breakers, fail-closed paid-provider authorization, and the Provider Hub administration page.",
   author: "AI Workforce Platform",
-  categories: [],
-  capabilities: [],
+  categories: ["connector"],
+  capabilities: ["ui.page.register", "http.outbound"],
   entrypoints: {
     worker: "./dist/worker.js",
+    ui: "./dist/ui",
+  },
+  ui: {
+    slots: [
+      {
+        type: "page",
+        id: "awp-provider-hub",
+        displayName: "Provider Hub",
+        exportName: "ProviderHubPage",
+        routePath: PROVIDER_HUB_ROUTE,
+      },
+    ],
   },
 };
 
