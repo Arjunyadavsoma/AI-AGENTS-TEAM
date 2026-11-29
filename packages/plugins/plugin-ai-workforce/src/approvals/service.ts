@@ -155,6 +155,9 @@ export class ApprovalService {
     requestedBy: string;
     ttlSeconds?: number;
   }): Promise<ApprovalRequest> {
+    // Fail closed BEFORE any mutation: a missing signing secret must never
+    // leave an unaudited, unpersisted request behind.
+    this.requireSecret();
     if ((APPROVAL_REQUIRED_ACTIONS as readonly string[]).includes(input.actionClass) === false) {
       throw new ApprovalRejectedError(`"${input.actionClass}" is not an approval-gated action class`);
     }
@@ -181,6 +184,8 @@ export class ApprovalService {
   }
 
   async decide(requestId: string, decision: "approved" | "denied", decidedBy: string, reason?: string): Promise<ApprovalRequest> {
+    // Fail closed BEFORE any mutation (same atomicity rule as createRequest).
+    this.requireSecret();
     const request = this.file.requests.find((entry) => entry.requestId === requestId);
     if (!request) throw new ApprovalRejectedError(`unknown approval request "${requestId}"`);
     if (request.status !== "pending") throw new ApprovalRejectedError(`request "${requestId}" is already ${request.status}`);
