@@ -191,7 +191,13 @@ export class ProviderHubService {
     // Model existence first: a clear ModelNotFoundError beats a generic
     // eligibility denial when the model simply is not registered.
     this.registry.requireModel(input.providerId, input.request.model);
-    const paidAuthorization = definition.credentialClass === "paid" ? await this.authorization(input.providerId) : null;
+    // The authorization check is MODEL-SCOPED: a grant limited to specific
+    // models cannot be escaped by selecting a different model on the same
+    // paid provider (verified by the zero-cost test suite).
+    const paidAuthorization =
+      definition.credentialClass === "paid"
+        ? await this.authorization(input.providerId, input.request.model)
+        : null;
 
     const eligibility = computeRoutingEligibility({
       definition,
@@ -306,11 +312,15 @@ export class ProviderHubService {
     return this.config.providers[providerId]?.enabled ?? false;
   }
 
-  private async authorization(providerId: string): Promise<AuthorizationDecision> {
+  /**
+   * Authorization decision for a provider, optionally scoped to the model
+   * being requested (the guarded generate() always passes the model).
+   */
+  private async authorization(providerId: string, modelId?: string): Promise<AuthorizationDecision> {
     if (!this.authorizer) {
       return { authorized: false, reason: "signing-secret-missing", detail: "no paid authorizer is configured" };
     }
-    return this.authorizer.isAuthorized(providerId);
+    return this.authorizer.isAuthorized(providerId, { modelId });
   }
 
   private resolveSecret(providerId: string): AdapterSecret {

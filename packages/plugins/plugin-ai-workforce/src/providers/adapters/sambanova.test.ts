@@ -40,7 +40,9 @@ describe("SambaNovaAdapter (verified free tier)", () => {
     });
 
     const limited = mockFetch(async () =>
-      jsonResponse(429, { error: { message: "Rate limit exceeded" } }, { "retry-after": "20" }),
+      // 1-second Retry-After keeps the bounded retries fast while still
+      // exercising the Retry-After-honoring path.
+      jsonResponse(429, { error: { message: "Rate limit exceeded" } }, { "retry-after": "1" }),
     );
     const limitedAdapter = new SambaNovaAdapter({ fetchImpl: limited.fetchImpl });
     await expect(limitedAdapter.generate({ model: "gpt-oss-120b", messages: [] }, SECRET)).rejects.toMatchObject({

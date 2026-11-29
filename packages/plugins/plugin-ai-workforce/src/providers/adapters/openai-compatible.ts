@@ -36,8 +36,6 @@ export interface OpenAICompatibleAdapterOptions {
   discoveredModelFreeTier?: (modelId: string) => ModelInfo["freeTier"];
 }
 
-const PROVIDER_TEXT = "Paperclip AI Workforce Platform";
-
 export class OpenAICompatibleAdapter implements AIProviderAdapter {
   readonly definition: ProviderDefinition;
   protected readonly http: ProviderHttpClient;

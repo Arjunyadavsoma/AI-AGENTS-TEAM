@@ -97,7 +97,7 @@ export const groqDefinition: ProviderDefinition = {
     ],
     notes: [
       "Free tier exists (payment not required; Developer tier upgrade needs a payment method).",
-      "Exact free-tier rate limits are UNKNOWN: the rate-limits page's Developer-plan table (e.g. 30 RPM / 1K RPD / 8K TPM / 200K TPD for gpt-oss models) conflicts with the models page (250K TPM / 1K RPM); treat exact limits as unverifiable from docs and detect 429s at runtime.",
+      "Exact free-tier rate limits remain UNKNOWN (re-verified 2026-11-29): the rate-limits page lists 30 RPM / 1K RPD / 8K TPM / 200K TPD for gpt-oss models but labels them 'base limits for the Developer plan' and never states they apply to the free tier; the earlier 250K TPM/1K RPM variant no longer appears on the page. Treat exact free-tier limits as unverifiable from docs; detect 429s at runtime.",
     ],
   },
   defaultModels: [
@@ -165,7 +165,8 @@ export const geminiDefinition: ProviderDefinition = {
       "https://aistudio.google.com/docs/structured-output",
     ],
     notes: [
-      "Native generateContent/streamGenerateContent API used (the legacy but fully-supported interface); the OpenAI-compatible base also exists at /v1beta/openai/.",
+      "Native generateContent/streamGenerateContent API used (still documented in the API reference); the OpenAI-compatible base also exists at /v1beta/openai/.",
+      "TRANSPORT CAVEAT (re-verified 2026-11-29): the official function-calling page now documents the new Interactions API (typed inputs, no contents/role shape) and no longer shows a generateContent function-calling round-trip. This adapter's multi-turn tool-result wire shape (role + functionResponse parts) is therefore UNVERIFIED against current official examples — verify against the live API or migrate to the Interactions API before production tool use. Basic generation/streaming/models calls use the documented generateContent endpoints.",
       "Free-tier models per pricing page: gemini-4-hydrogen, gemini-3.8-flash, gemini-3.6-flash, gemini-3.5-flash-lite, gemini-3.1-flash-lite; gemini-4-carbon/argon/neon are NOT free.",
       "Gemini 4 family context: 1M tokens; Gemini 3.x context windows are not published on the models page (left unset here rather than guessed).",
     ],
@@ -347,7 +348,7 @@ export const sambanovaDefinition: ProviderDefinition = {
   quotaScope: {
     level: "account",
     description:
-      "Free tier applies when no payment method is linked; limits are per user/ACCOUNT — up to 25 API keys all share the account limits. Free: gpt-oss-120b and gemma-4-31B-it at 20 RPM / 20 requests/day / 200K tokens/day. Developer tier (payment linked): 60 RPM / 12K RPD per model, 20M tokens/day across models.",
+      "Free tier applies when no payment method is linked; limits are per USER (account-effective): each user can generate and use up to 25 API keys (https://docs.sambanova.ai/docs/en/get-started/api-keys-urls.md), and adding keys never multiplies quota. Free: gpt-oss-120b and gemma-4-31B-it at 20 RPM / 20 requests/day / 200K tokens/day. Developer tier (payment linked): 60 RPM / 12K RPD per model, 20M tokens/day across models.",
     sourceUrl: "https://docs.sambanova.ai/docs/en/models/rate-limits.md",
   },
   dataUseTerms: {

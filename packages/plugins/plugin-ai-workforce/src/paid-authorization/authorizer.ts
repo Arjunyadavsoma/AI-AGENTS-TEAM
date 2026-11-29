@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import * as os from "node:os";
 
-import { signAuthorizationRecord, verifyAuthorizationSignature } from "./signing.js";
+import { signAuditEntry, signAuthorizationRecord, signFileSeal, verifyAuthorizationSignature } from "./signing.js";
 import {
   AuthorizationStoreUnavailableError,
   type AuthorizationStore,
@@ -16,6 +16,7 @@ import {
   type AuditEntry,
   type AuthorizationDecision,
   type GrantInput,
+  type PaidAuthorizationFile,
   type PaidAuthorizationRecord,
 } from "./types.js";
 
@@ -108,10 +109,18 @@ export class PaidAuthorizer {
     };
     record.signature = signAuthorizationRecord(record, secret);
 
-    const file = await this.store.load();
-    file.records.push(record);
-    file.audit.push(this.auditEntry("grant", { providerId: record.providerId, recordId: record.id, result: "granted" }));
-    await this.store.save(file);
+    // update() serializes the read-modify-write (in-process chain + file
+    // lock), so concurrent grants — including from another process — can
+    // never lose an update. Mutations that throw leave the store untouched.
+    await this.store.update((file) => {
+      file.records.push(record);
+      this.appendChainedAudit(file, "grant", secret, {
+        providerId: record.providerId,
+        recordId: record.id,
+        result: "granted",
+      });
+      this.sealFile(file, secret);
+    });
     return record;
   }
 
@@ -119,47 +128,44 @@ export class PaidAuthorizer {
     const secret = this.signingSecret;
     if (!secret) throw new MissingSigningSecretError();
 
-    const file = await this.store.load();
-    const record = file.records.find((entry) => entry.id === input.recordId);
-    if (!record) throw new AuthorizationRecordNotFoundError(input.recordId);
+    return this.store.update((file) => {
+      const record = file.records.find((entry) => entry.id === input.recordId);
+      if (!record) throw new AuthorizationRecordNotFoundError(input.recordId);
 
-    if (record.status === "revoked") {
-      file.audit.push(
-        this.auditEntry("revoke", {
+      if (record.status === "revoked") {
+        this.appendChainedAudit(file, "revoke", secret, {
           providerId: record.providerId,
           recordId: record.id,
           result: "already-revoked",
-        }),
-      );
-      await this.store.save(file);
-      return record;
-    }
+        });
+        this.sealFile(file, secret);
+        return record;
+      }
 
-    // The signature covers status and revocation data, so revocation re-signs:
-    // flipping a record back to "active" without the secret invalidates it.
-    const revoked: Omit<PaidAuthorizationRecord, "signature"> = {
-      ...record,
-      status: "revoked",
-      revokedAt: this.now.toISOString(),
-      revokedBy: input.by,
-    };
-    const updated: PaidAuthorizationRecord = { ...revoked, signature: signAuthorizationRecord(revoked, secret) };
-    file.records = file.records.map((entry) => (entry.id === updated.id ? updated : entry));
-    file.audit.push(
-      this.auditEntry("revoke", {
+      // The signature covers status and revocation data, so revocation re-signs:
+      // flipping a record back to "active" without the secret invalidates it.
+      const revoked: Omit<PaidAuthorizationRecord, "signature"> = {
+        ...record,
+        status: "revoked",
+        revokedAt: this.now.toISOString(),
+        revokedBy: input.by,
+      };
+      const updated: PaidAuthorizationRecord = { ...revoked, signature: signAuthorizationRecord(revoked, secret) };
+      file.records = file.records.map((entry) => (entry.id === updated.id ? updated : entry));
+      this.appendChainedAudit(file, "revoke", secret, {
         providerId: updated.providerId,
         recordId: updated.id,
         result: "revoked",
         detail: `by ${input.by}`,
-      }),
-    );
-    await this.store.save(file);
-    return updated;
+      });
+      this.sealFile(file, secret);
+      return updated;
+    });
   }
 
-  async list(): Promise<{ records: PaidAuthorizationRecord[]; audit: AuditEntry[] }> {
+  async list(): Promise<Pick<PaidAuthorizationFile, "records" | "audit" | "seal">> {
     const file = await this.store.load();
-    return { records: [...file.records], audit: [...file.audit] };
+    return { records: [...file.records], audit: [...file.audit], seal: file.seal };
   }
 
   /**
@@ -221,17 +227,18 @@ export class PaidAuthorizer {
 
   /** Explicit verify used by the CLI (audited, unlike programmatic checks). */
   async verifyWithAudit(providerId: string, options: { modelId?: string; actor?: string } = {}): Promise<AuthorizationDecision> {
+    const secret = this.signingSecret;
+    if (!secret) throw new MissingSigningSecretError();
     const decision = await this.isAuthorized(providerId, options);
-    const file = await this.store.load();
-    file.audit.push(
-      this.auditEntry(decision.authorized ? "verify" : "verify-denied", {
+    await this.store.update((file) => {
+      this.appendChainedAudit(file, decision.authorized ? "verify" : "verify-denied", secret, {
         providerId,
         recordId: decision.authorized ? decision.record.id : undefined,
         result: decision.authorized ? "authorized" : `denied: ${decision.reason}`,
         detail: options.modelId ? `model=${options.modelId}` : undefined,
-      }),
-    );
-    await this.store.save(file);
+      });
+      this.sealFile(file, secret);
+    });
     return decision;
   }
 
@@ -254,5 +261,36 @@ export class PaidAuthorizer {
       action,
       ...fields,
     };
+  }
+
+  /**
+   * Appends a hash-chained audit entry: the signature covers the entry plus
+   * the previous entry's signature, so silent modification, deletion, or
+   * insertion anywhere in the trail breaks verification at that point.
+   */
+  private appendChainedAudit(
+    file: PaidAuthorizationFile,
+    action: AuditAction,
+    secret: string,
+    fields: { providerId?: string; recordId?: string; result: string; detail?: string },
+  ): void {
+    const previous = file.audit.length > 0 ? (file.audit[file.audit.length - 1]!.signature ?? "") : "";
+    const payload = this.auditEntry(action, fields);
+    const entry: AuditEntry = { ...payload, signature: signAuditEntry(payload, previous, secret) };
+    file.audit.push(entry);
+  }
+
+  /**
+   * Rewrites the signed seal (record/audit counts + chain head). The seal is
+   * what detects tail truncation — deleting the last events — which the hash
+   * chain alone cannot see.
+   */
+  private sealFile(file: PaidAuthorizationFile, secret: string): void {
+    const payload = {
+      recordCount: file.records.length,
+      auditCount: file.audit.length,
+      lastAuditSignature: file.audit.length > 0 ? (file.audit[file.audit.length - 1]!.signature ?? null) : null,
+    };
+    file.seal = { ...payload, signature: signFileSeal(payload, secret) };
   }
 }

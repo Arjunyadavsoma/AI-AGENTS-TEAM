@@ -65,12 +65,36 @@ export interface AuditEntry {
   recordId?: string;
   result: string;
   detail?: string;
+  /**
+   * HMAC-SHA256 over the canonical entry payload chained with the previous
+   * entry's signature — a hash chain, so any silent modification, deletion,
+   * or insertion of audit entries is detectable by verifyAuditChain().
+   */
+  signature: string;
+}
+
+export interface AuthorizationFileSeal {
+  /** Number of records at seal time — mismatch means records were removed. */
+  recordCount: number;
+  /** Number of audit entries at seal time — mismatch means the trail was truncated. */
+  auditCount: number;
+  /** Chain head at seal time — mismatch means entries were added or removed. */
+  lastAuditSignature: string | null;
+  /** HMAC-SHA256 over the canonical seal payload. */
+  signature: string;
 }
 
 export interface PaidAuthorizationFile {
   fileVersion: typeof AUTHORIZATION_FILE_VERSION;
   records: PaidAuthorizationRecord[];
   audit: AuditEntry[];
+  /**
+   * Tamper-evidence seal, rewritten on every write: the hash chain localizes
+   * modification/insertion, the signed seal additionally detects tail
+   * truncation (deleting the last events), which a chain alone cannot.
+   * Absent only in legacy stores written before the seal existed.
+   */
+  seal?: AuthorizationFileSeal;
 }
 
 export interface GrantInput {

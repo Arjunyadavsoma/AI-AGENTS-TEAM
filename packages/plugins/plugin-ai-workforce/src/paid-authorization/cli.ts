@@ -3,6 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { PaidAuthorizer } from "./authorizer.js";
+import { verifyStoreIntegrity } from "./signing.js";
 import { FileAuthorizationStore, defaultPaidAuthorizationStorePath } from "./store.js";
 import { PAID_AUTH_SIGNING_SECRET_ENV } from "./types.js";
 
@@ -25,6 +26,7 @@ const USAGE = `Usage:
   cli.js revoke  --id <recordId> --by <who> [options]
   cli.js list    [--provider <id>] [options]
   cli.js verify  --provider <id> [--model <id>] [options]
+  cli.js audit    [options]   (verify the audit hash chain; exit 1 on tamper)
 Options:
   --store <path>       Authorization store path (default: ${defaultPaidAuthorizationStorePath()})
   --secret-stdin      Read the signing secret from stdin's first line
@@ -168,6 +170,21 @@ async function main(argv: string[]): Promise<number> {
       });
       output({ decision, storePath });
       return decision.authorized ? 0 : 1;
+    }
+    if (command === "audit") {
+      if (!secret) {
+        process.stderr.write("Failed: the audit command requires the signing secret (AWP_PAID_AUTH_SIGNING_SECRET or --secret-stdin)\n");
+        return 1;
+      }
+      const all = await authorizer.list();
+      const integrity = verifyStoreIntegrity(all, secret);
+      output({
+        storePath,
+        integrity,
+        audit: all.audit,
+        seal: all.seal ?? null,
+      });
+      return integrity.auditChain.valid && integrity.fileSeal !== false ? 0 : 1;
     }
     process.stderr.write(`Unknown command "${command}".\n\n${USAGE}\n`);
     return 2;
