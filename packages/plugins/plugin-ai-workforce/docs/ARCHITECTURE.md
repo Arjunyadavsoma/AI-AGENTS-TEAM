@@ -204,3 +204,37 @@ src/providers/hub/routing.test.ts):
   served to the Provider Hub via the `routing` data key; `routeAndGenerate`
   is the automatic entry used by later phases, with cancellation signals
   honored between candidates.
+
+## Phase 5 — shared memory and embeddings
+
+The classification gate runs before EVERY embedding request — writes and
+queries alike. Verified embedding providers (gemini-free, cloudflare-workers-ai,
+jina-free, ollama-local; openrouter-free is policy-eligible but has no
+embedding endpoint — honest exclusion) resolve through the host vault pattern
+Phase 4 established. The store is real SQL (Postgres/Neon):
+
+```
+src/memory/
+  types.ts        memory records, embedding contracts, gate decisions
+  definitions.ts  verified embedding-provider facts (sources + dates)
+  gate.ts         classification gate: embed / defer / reject, never silent
+  adapters.ts     4 embedding adapters + the embedding credential source
+  store.ts        SQL store: dedup, ACLs, TTL, keyword search, vector search
+                  (pgvector SQL path when the extension exists — Neon —
+                  portable real[]+cosine path otherwise)
+  retrieval.ts    hybrid retrieval: keyword + vector fusion (RRF)
+  service.ts      remember / recall / edit / delete / sweep / reembed batch
+```
+
+Invariants (test-enforced against a real embedded Postgres):
+
+- Gemini Free serves PUBLIC tier only; internal content embeds exclusively
+  through Cloudflare Workers AI's verified no-training terms; confidential
+  defers keyword-only (LOCAL opt-in configurable, never external); restricted
+  is never embedded at all — and every defer/reject is logged, never silent.
+- Secret-shaped content is rejected at write time, independent of tier.
+- Company isolation and agent ACLs are SQL-enforced on every read and
+  delete; cross-company access is structurally impossible.
+- Retrieval degrades to keyword-only explicitly (similarity null, keyword
+  rank marked); mixed embedding dimensions never mix in vector search.
+- Re-embedding batches re-gate every record through current policy.

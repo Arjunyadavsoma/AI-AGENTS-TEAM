@@ -86,7 +86,8 @@ export const FEATURES = ["memory", "research", "workforce", "approvals", "observ
 export type FeatureId = (typeof FEATURES)[number];
 
 export const featuresSchema = z.strictObject({
-  memory: z.boolean().default(false),
+  /** Phase 5 activates shared memory (the classification gate enforces the tier rules). */
+  memory: z.boolean().default(true),
   research: z.boolean().default(false),
   workforce: z.boolean().default(false),
   approvals: z.boolean().default(false),
@@ -95,7 +96,27 @@ export const featuresSchema = z.strictObject({
 export type FeatureFlags = z.infer<typeof featuresSchema>;
 
 export function defaultFeatures(): FeatureFlags {
-  return { memory: false, research: false, workforce: false, approvals: false, observability: false };
+  return { memory: true, research: false, workforce: false, approvals: false, observability: false };
+}
+
+// ─── Shared memory (Phase 5) ────────────────────────────────────────────────
+
+export const memoryConfigSchema = z.strictObject({
+  /**
+   * Confidential-tier content may use LOCAL (Ollama) embeddings when this
+   * operator opt-in is enabled — never an external provider. Restricted-tier
+   * content is never embedded at all, opt-in or not.
+   */
+  localEmbeddingOptIn: z.boolean().default(false),
+  /** Default record lifetime in days (<= 0 disables expiry). */
+  defaultTtlDays: z.number().int().default(180),
+  /** Default recall result size. */
+  recallK: z.number().int().positive().default(8),
+});
+export type MemoryConfig = z.infer<typeof memoryConfigSchema>;
+
+export function defaultMemory(): MemoryConfig {
+  return memoryConfigSchema.parse({});
 }
 
 // ─── Budget (zero-cost enforcement) ─────────────────────────────────────────
@@ -347,6 +368,7 @@ export const platformConfigSchema = z
     models: modelsSchema.default({}),
     credentials: z.array(credentialBindingSchema).default([]),
     routing: routingConfigSchema.default(defaultRouting()),
+    memory: memoryConfigSchema.default(defaultMemory()),
     runtime: runtimeSchema.default(defaultRuntime()),
   })
   .superRefine((config, ctx) => {

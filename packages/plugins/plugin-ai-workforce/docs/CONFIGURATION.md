@@ -165,3 +165,22 @@ free-first (default), local-first, round-robin, weighted, priority,
 capability, latency, least-used, most-quota, explicit. `runtime.routingLogPath`
 (default `~/.paperclip/awp/routing-decisions.jsonl`) persists routing
 decisions and usage events append-only.
+
+## Phase 5 — shared memory
+
+`features.memory` ships enabled (Phase 5); memory actions stay unavailable
+with explicit guidance until a database URL is configured
+(AWP_DATABASE_POOLED_URL for traffic, AWP_DATABASE_DIRECT_URL for
+migrations — Neon is the verified pgvector host; without pgvector the store
+uses the portable real[] + in-process cosine path). Settings:
+
+- `memory.localEmbeddingOptIn` (default false): confidential-tier content may
+  use LOCAL (Ollama) embeddings — never an external provider. Restricted-tier
+  content is never embedded, opt-in or not.
+- `memory.defaultTtlDays` (default 180): record lifetime; records past their
+  expiry are swept by the memory-sweep action.
+- `memory.recallK` (default 8): default recall result size.
+
+Worker actions: memory-remember / memory-recall / memory-edit /
+memory-delete / memory-reembed / memory-sweep, plus the memory-stats data
+key. Records returned through the bridge never carry vectors.

@@ -11,8 +11,11 @@
 
 /** Minimal SQL surface the checks need, satisfied by postgres.js and { rows } clients alike. */
 export interface SqlExecutor {
-  /** Executes a single SQL string and returns its rows. */
-  exec(sqlText: string): Promise<Record<string, unknown>[]>;
+  /**
+   * Executes SQL and returns its rows. Params are positional ($1, $2, …):
+   * every caller MUST parameterize user-derived values — never interpolate.
+   */
+  exec(sqlText: string, params?: unknown[]): Promise<Record<string, unknown>[]>;
 }
 
 /** Adapts a postgres.js `sql` object (sql.unsafe) to SqlExecutor. */
@@ -20,8 +23,8 @@ export function sqlExecutorFromPostgresJs(sql: {
   unsafe(text: string, params?: unknown[]): Promise<unknown>;
 }): SqlExecutor {
   return {
-    async exec(text) {
-      const result = await sql.unsafe(text);
+    async exec(text, params) {
+      const result = await sql.unsafe(text, params);
       if (Array.isArray(result)) return result as Record<string, unknown>[];
       const rows = (result as { rows?: unknown }).rows;
       return Array.isArray(rows) ? (rows as Record<string, unknown>[]) : [];
