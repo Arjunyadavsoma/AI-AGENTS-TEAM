@@ -338,3 +338,16 @@ previews only.
 - Live config application: company-scoped config does NOT reach worker
   setup — the service holder re-reads ctx.config per request (bridged
   companyId) and rebuilds when the credential bindings change.
+
+## Phase 9b — Operations dashboard
+
+A page slot at /<companyPrefix>/operations: one snapshot assembled from REAL
+service state only (src/observability/snapshot.ts) — providers (enabled/
+healthy/free/paid), credentials (status counts, vault-bound), routing
+(decision outcomes, top models, request totals), quota pools (minute/day
+usage vs published limits, exhaustion marks), workforce (profiles, tasks by
+status, admission ledger), research (recent runs, sources, evidence,
+citation verification) and approvals (status counts, tamper-evident audit
+chain state). Unavailable surfaces render as explicitly unavailable —
+nothing is zero-filled or fabricated. The `operations` data key is
+company-scoped; every panel traces to a live service.

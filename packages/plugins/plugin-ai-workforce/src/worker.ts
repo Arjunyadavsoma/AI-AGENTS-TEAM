@@ -164,6 +164,12 @@ const plugin = definePlugin({
       });
     });
 
+    // Hoisted service references for the operations dashboard (Phase 9b):
+    // assigned inside their feature blocks, aggregated by the `operations`
+    // data key at the end of setup.
+    let workforceServiceRef: import("./workforce/service.js").WorkforceService | undefined;
+    let researchServiceRef: import("./research/service.js").ResearchService | undefined;
+
     // ── Shared provider infrastructure (memory + research) ────────────────
     const embeddingFetch = (input: URL | RequestInfo, init?: RequestInit) =>
       ctx.http.fetch(normalizeUrl(input), init);
@@ -292,6 +298,7 @@ const plugin = definePlugin({
         recordPath: config.runtime.researchRecordPath ?? defaultResearchRecordPath(),
         log: (line) => ctx.logger.info(line),
       });
+      researchServiceRef = researchService;
 
       ctx.data.register("research-stats", async () => ({
         backends: researchService.configuredBackends().map((backend) => ({
@@ -451,6 +458,7 @@ const plugin = definePlugin({
           : undefined,
       });
       await workforce.load();
+      workforceServiceRef = workforce;
 
       ctx.data.register("workforce-stats", async (params: Record<string, unknown>) => {
         const companyId = requiredString(params, "companyId");
@@ -534,6 +542,26 @@ const plugin = definePlugin({
       });
       ctx.logger.info(`workforce: ready (template: ${workforce.template().summary.departments} departments, ${workforce.template().summary.roles} roles, instantiated per company on demand)`);
     }
+
+    // ── Operations dashboard (Phase 9b) ───────────────────────────────────
+    // Real service state only: every panel traces to a live service;
+    // unavailable surfaces render as explicitly unavailable.
+    ctx.data.register("operations", async (params: Record<string, unknown>) => {
+      const { buildOperationsSnapshot } = await import("./observability/snapshot.js");
+      const companyId =
+        typeof params["companyId"] === "string" && params["companyId"].trim() !== ""
+          ? params["companyId"]
+          : "00000000-0000-0000-0000-000000000000"; // no company scope: workforce/approvals render empty-but-real
+      return buildOperationsSnapshot(
+        {
+          hubService: await currentService(params),
+          workforceService: workforceServiceRef,
+          researchService: researchServiceRef,
+          approvalService,
+        },
+        companyId,
+      );
+    });
 
     ctx.logger.info(`${PLUGIN_NAME} plugin setup complete (phase 4 credentials + routing)`);
   },

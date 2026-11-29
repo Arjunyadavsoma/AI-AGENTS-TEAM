@@ -115,6 +115,13 @@ const manifest: PaperclipPluginManifestV1 = {
         exportName: "ApiKeyVaultPage",
         routePath: "api-key-vault",
       },
+      {
+        type: "page",
+        id: "awp-operations",
+        displayName: "Operations",
+        exportName: "OperationsPage",
+        routePath: "operations",
+      },
     ],
   },
 };

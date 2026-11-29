@@ -1116,3 +1116,170 @@ const vaultInputStyle: CSSProperties = {
   fontSize: 13,
   fontFamily: "inherit",
 };
+
+// ─── Operations dashboard (Phase 9b) ─────────────────────────────────────────
+
+interface OperationsSnapshotView {
+  generatedAt: string;
+  workforce: { available: boolean; note?: string; profiles: number; admissions: number; tasksByStatus: Record<string, number> };
+  providers: {
+    total: number; enabled: number; healthy: number; freeTier: number; paid: number;
+    perProvider: Array<{ providerId: string; displayName: string; enabled: boolean; health: string; freeTierStatus: string }>;
+  };
+  credentials: { total: number; byStatus: Record<string, number>; vaultBound: number };
+  routing: {
+    available: boolean; strategy: string; decisionCounts: Record<string, number>; totalRequests: number;
+    topModels: Array<{ providerId: string; modelId: string; requests: number }>;
+    pools: Array<{ poolId: string; providerId: string; limitsKnown: boolean; minuteRequests: number; dayRequests: number; minuteExhausted: boolean }>;
+  };
+  research: { available: boolean; note?: string; recentRecords: number; totalSources: number; totalEvidence: number; citationsVerified: boolean };
+  approvals: { available: boolean; note?: string; byStatus: Record<string, number>; auditChainValid: boolean; auditEntries: number };
+}
+
+export function OperationsPage(_props: PluginPageProps) {
+  const operationsQuery = usePluginData<OperationsSnapshotView>("operations", {});
+  const data = operationsQuery.data;
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16, padding: 16, fontFamily: "inherit" }}>
+      <header style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "baseline", justifyContent: "space-between" }}>
+        <h2 style={{ margin: 0, fontSize: 20 }}>Operations — AI Workforce Platform</h2>
+        <button onClick={() => void operationsQuery.refresh?.()} disabled={operationsQuery.loading} style={buttonStyle}>
+          {operationsQuery.loading ? "Loading…" : "Refresh"}
+        </button>
+      </header>
+
+      {operationsQuery.error ? (
+        <div role="alert" style={{ ...panelStyle, borderColor: "#cf222e" }}>
+          Failed to load operations: {String(operationsQuery.error)}
+        </div>
+      ) : !data ? (
+        <div style={panelStyle}>Loading operations…</div>
+      ) : (
+        <>
+          <p style={{ margin: 0, color: "#57606a", fontSize: 12 }}>
+            Every number below comes from real service state (routing journal, quota ledger, workforce
+            records, research records, approval audit), generated {data.generatedAt.replace("T", " ").slice(0, 19)}.
+            Unavailable surfaces are marked — nothing is fabricated.
+          </p>
+
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 12 }}>
+            <section style={{ ...cardStyle, minWidth: 240 }}>
+              <h3 style={{ margin: 0, fontSize: 14 }}>Providers</h3>
+              <div style={{ fontSize: 24, fontWeight: 700 }}>{data.providers.enabled}/{data.providers.total} enabled</div>
+              <div style={{ fontSize: 12, color: "#57606a" }}>{data.providers.healthy} healthy · {data.providers.freeTier} free-tier · {data.providers.paid} paid (never automatic)</div>
+              <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 4 }}>
+                {data.providers.perProvider.map((provider) => (
+                  <div key={provider.providerId} style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 12 }}>
+                    <span style={{ ...badgeStyle, background: provider.enabled ? "#1a7f37" : "#6e7781" }}>{provider.enabled ? "on" : "off"}</span>
+                    <strong>{provider.displayName}</strong>
+                    <span style={{ color: "#57606a" }}>{provider.health} · {provider.freeTierStatus}</span>
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            <section style={{ ...cardStyle, minWidth: 240 }}>
+              <h3 style={{ margin: 0, fontSize: 14 }}>Credentials</h3>
+              <div style={{ fontSize: 24, fontWeight: 700 }}>{data.credentials.total}</div>
+              <div style={{ fontSize: 12, color: "#57606a" }}>{data.credentials.vaultBound} vault-bound (AES-256-GCM at rest)</div>
+              <div style={{ marginTop: 8, fontSize: 12 }}>
+                {Object.entries(data.credentials.byStatus).map(([status, count]) => (
+                  <div key={status}>{count} × {status}</div>
+                ))}
+                {data.credentials.total === 0 ? <div style={{ color: "#57606a" }}>No credentials configured.</div> : null}
+              </div>
+            </section>
+
+            <section style={{ ...cardStyle, minWidth: 240 }}>
+              <h3 style={{ margin: 0, fontSize: 14 }}>Routing</h3>
+              <div style={{ fontSize: 24, fontWeight: 700 }}>{data.routing.totalRequests} requests</div>
+              <div style={{ fontSize: 12, color: "#57606a" }}>strategy: {data.routing.strategy}</div>
+              <div style={{ marginTop: 8, fontSize: 12 }}>
+                {Object.entries(data.routing.decisionCounts).map(([outcome, count]) => (
+                  <div key={outcome}>{count} × {outcome}</div>
+                ))}
+                {data.routing.totalRequests === 0 ? <div style={{ color: "#57606a" }}>No routing activity yet.</div> : null}
+              </div>
+              {data.routing.topModels.length > 0 ? (
+                <div style={{ marginTop: 8, fontSize: 12 }}>
+                  <div style={{ color: "#57606a", marginBottom: 2 }}>top models</div>
+                  {data.routing.topModels.map((model) => (
+                    <div key={`${model.providerId}/${model.modelId}`}>{model.requests} × {model.providerId}/{model.modelId}</div>
+                  ))}
+                </div>
+              ) : null}
+            </section>
+
+            <section style={{ ...cardStyle, minWidth: 240 }}>
+              <h3 style={{ margin: 0, fontSize: 14 }}>Quota pools</h3>
+              {data.routing.pools.length === 0 ? (
+                <div style={{ fontSize: 12, color: "#57606a" }}>No quota pools yet (no credentials configured).</div>
+              ) : (
+                <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
+                  {data.routing.pools.map((pool) => (
+                    <div key={pool.poolId}>
+                      <strong>{pool.providerId}</strong> · {pool.minuteRequests}/min · {pool.dayRequests}/day
+                      {pool.minuteExhausted ? <span style={{ color: "#cf222e" }}> · exhausted</span> : null}
+                      {pool.limitsKnown ? null : <span style={{ color: "#57606a" }}> · limits unknown (runtime-enforced)</span>}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <section style={{ ...cardStyle, minWidth: 240 }}>
+              <h3 style={{ margin: 0, fontSize: 14 }}>Workforce</h3>
+              {data.workforce.available ? (
+                <>
+                  <div style={{ fontSize: 24, fontWeight: 700 }}>{data.workforce.profiles} agents</div>
+                  <div style={{ fontSize: 12, color: "#57606a" }}>{data.workforce.admissions} admitted external actions (ledger)</div>
+                  <div style={{ marginTop: 8, fontSize: 12 }}>
+                    {Object.entries(data.workforce.tasksByStatus).map(([status, count]) => (
+                      <div key={status}>{count} × {status}</div>
+                    ))}
+                    {Object.keys(data.workforce.tasksByStatus).length === 0 ? <div style={{ color: "#57606a" }}>No tasks yet.</div> : null}
+                  </div>
+                </>
+              ) : (
+                <div style={{ fontSize: 12, color: "#57606a" }}>{data.workforce.note}</div>
+              )}
+            </section>
+
+            <section style={{ ...cardStyle, minWidth: 240 }}>
+              <h3 style={{ margin: 0, fontSize: 14 }}>Research</h3>
+              {data.research.available ? (
+                <>
+                  <div style={{ fontSize: 24, fontWeight: 700 }}>{data.research.recentRecords} runs</div>
+                  <div style={{ fontSize: 12, color: "#57606a" }}>
+                    {data.research.totalSources} sources · {data.research.totalEvidence} evidence items · citations {data.research.citationsVerified ? "verified" : "UNVERIFIED"}
+                  </div>
+                </>
+              ) : (
+                <div style={{ fontSize: 12, color: "#57606a" }}>{data.research.note}</div>
+              )}
+            </section>
+
+            <section style={{ ...cardStyle, minWidth: 240 }}>
+              <h3 style={{ margin: 0, fontSize: 14 }}>Approvals</h3>
+              {data.approvals.available ? (
+                <>
+                  <div style={{ marginTop: 6, fontSize: 12 }}>
+                    {Object.entries(data.approvals.byStatus).map(([status, count]) => (
+                      <div key={status}>{count} × {status}</div>
+                    ))}
+                    {Object.keys(data.approvals.byStatus).length === 0 ? <div style={{ color: "#57606a" }}>No approval requests yet.</div> : null}
+                  </div>
+                  <div style={{ marginTop: 8, fontSize: 12, color: data.approvals.auditChainValid ? "#1a7f37" : "#b35900" }}>
+                    audit chain {data.approvals.auditChainValid ? "verified" : "unverified"} ({data.approvals.auditEntries} entries)
+                  </div>
+                </>
+              ) : (
+                <div style={{ fontSize: 12, color: "#57606a" }}>{data.approvals.note}</div>
+              )}
+            </section>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

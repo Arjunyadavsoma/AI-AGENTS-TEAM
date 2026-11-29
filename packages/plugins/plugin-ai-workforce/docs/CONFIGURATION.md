@@ -231,3 +231,10 @@ guided rotation. The plugin's company-scoped config carries secret_ref
 bindings only; the worker re-reads config per request so credential changes
 apply without restarts. The approval signing secret binds the same way
 (approvals.signingSecretRef, format secret-ref).
+
+## Phase 9b — Operations dashboard
+
+features.observability stays config-gated; the Operations page ships at
+/<companyPrefix>/operations via the `operations` data key (real service
+state: providers, credentials, routing, quota pools, workforce, research,
+approvals — unavailable surfaces marked honestly).
