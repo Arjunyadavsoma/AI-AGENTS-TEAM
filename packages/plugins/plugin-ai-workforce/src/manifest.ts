@@ -4,7 +4,7 @@ import type { PaperclipPluginManifestV1 } from "@paperclipai/plugin-sdk";
  * Stable plugin ID used by host registration and namespacing.
  */
 const PLUGIN_ID = "paperclip.ai-workforce";
-const PLUGIN_VERSION = "0.3.0";
+const PLUGIN_VERSION = "0.4.0";
 // Host rule (validated at install): a page slot's routePath is a lowercase
 // single-segment slug (letters, numbers, hyphens). The page renders at
 // /<companyPrefix>/provider-hub.

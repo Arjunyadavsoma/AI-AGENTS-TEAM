@@ -22,6 +22,7 @@ import {
 import { ProviderHubService } from "./providers/hub/service.js";
 import { FileActivationStore, defaultProviderStatePath } from "./providers/hub/state.js";
 import { defaultRoutingLogPath } from "./routing/analytics.js";
+import { defaultResearchRecordPath } from "./research/service.js";
 
 const PLUGIN_NAME = "ai-workforce";
 const HEALTH_MESSAGE = "AI Workforce Platform ready (phase 4: credentials + quota-aware routing)";
@@ -109,6 +110,17 @@ const plugin = definePlugin({
       });
     });
 
+    // ── Shared provider infrastructure (memory + research) ────────────────
+    const embeddingFetch = (input: URL | RequestInfo, init?: RequestInit) =>
+      ctx.http.fetch(normalizeUrl(input), init);
+    const embeddingCredentialSource = new EmbeddingCredentialSource({
+      env: process.env,
+      configCredentials: config.credentials,
+      secretsClient: {
+        resolve: (ref, options) => ctx.secrets.resolve(ref, options),
+      },
+    });
+
     // ── Shared memory (Phase 5) ─────────────────────────────────────────
     // Fail-closed without a database URL: memory actions stay unavailable
     // with explicit guidance (Neon is the verified pgvector host; migrations
@@ -128,15 +140,6 @@ const plugin = definePlugin({
         const store = await MemoryStore.create(sqlExecutorFromPostgresJs(sql), {
           defaultTtlDays: config.memory.defaultTtlDays,
         });
-        const credentialSource = new EmbeddingCredentialSource({
-          env: process.env,
-          configCredentials: config.credentials,
-          secretsClient: {
-            resolve: (ref, options) => ctx.secrets.resolve(ref, options),
-          },
-        });
-        const embeddingFetch = (input: URL | RequestInfo, init?: RequestInit) =>
-          ctx.http.fetch(normalizeUrl(input), init);
         const providers = new Map<string, EmbeddingProvider>();
         providers.set("gemini-free", new GeminiEmbeddingAdapter({ fetchImpl: embeddingFetch }));
         providers.set("cloudflare-workers-ai", new CloudflareEmbeddingAdapter({ fetchImpl: embeddingFetch }));
@@ -148,11 +151,11 @@ const plugin = definePlugin({
             defaultTier: config.classification.defaultTier,
             localEmbeddingOptIn: config.memory.localEmbeddingOptIn,
             activeProviders: [...providers.keys()],
-            hasCredential: (providerId) => credentialSource.hasCredential(providerId),
+            hasCredential: (providerId) => embeddingCredentialSource.hasCredential(providerId),
           },
           store,
           providers,
-          resolveCredential: (providerId) => credentialSource.resolve(providerId),
+          resolveCredential: (providerId) => embeddingCredentialSource.resolve(providerId),
           log: (line) => ctx.logger.info(line),
         });
 
@@ -219,6 +222,81 @@ const plugin = definePlugin({
           `memory: ready (store=${store.info.pgVector ? "pgvector" : "portable real[]+cosine"}, providers=${[...providers.keys()].join(",")})`,
         );
       }
+    }
+
+    // ── Research infrastructure (Phase 6) ───────────────────────────────
+    if (config.features.research) {
+      const { JinaResearchBackend } = await import("./research/backends.js");
+      const { SearxngResearchBackend } = await import("./research/searxng.js");
+      const { ResearchService } = await import("./research/service.js");
+      const jinaSecret = await embeddingCredentialSource.resolve("jina-free");
+      const researchService = new ResearchService({
+        backends: [
+          ...(config.research.searxngUrl ? [new SearxngResearchBackend({ baseUrl: config.research.searxngUrl, fetchImpl: embeddingFetch })] : []),
+          new JinaResearchBackend({ apiKey: jinaSecret.secret, fetchImpl: embeddingFetch }),
+        ],
+        recordPath: config.runtime.researchRecordPath ?? defaultResearchRecordPath(),
+        log: (line) => ctx.logger.info(line),
+      });
+
+      ctx.data.register("research-stats", async () => ({
+        backends: researchService.configuredBackends().map((backend) => ({
+          backendId: backend.backendId,
+          credentialClass: backend.credentialClass,
+        })),
+        recentRecords: researchService.recentRecords(5).map((record) => ({
+          recordId: record.recordId,
+          query: record.query,
+          sources: record.sources.length,
+          evidence: record.evidence.length,
+          verified: record.verification.citationsVerified,
+        })),
+      }));
+
+      ctx.actions.register("research-run", async (params: Record<string, unknown>) => {
+        const subqueries = Array.isArray(params["subqueries"])
+          ? (params["subqueries"] as unknown[]).filter((value): value is string => typeof value === "string")
+          : undefined;
+        const record = await researchService.run({
+          query: requiredString(params, "query"),
+          subqueries: subqueries?.slice(0, config.research.maxSubqueries),
+          maxSources: typeof params["maxSources"] === "number" ? params["maxSources"] : config.research.maxSources,
+          actor: optionalString(params, "actor") ?? "research-worker",
+        });
+        // The full record carries source content (provenance); keep the
+        // bridge response bounded: report + verification + source list.
+        return {
+          recordId: record.recordId,
+          query: record.query,
+          report: record.report,
+          verification: record.verification,
+          sources: record.sources.map((source) => ({
+            sourceId: source.sourceId,
+            url: source.url,
+            title: source.title,
+            retrievedAt: source.retrievedAt,
+            quality: source.quality,
+          })),
+          duplicates: record.duplicates,
+        };
+      });
+
+      ctx.actions.register("research-list", async (params: Record<string, unknown>) => {
+        const limit = typeof params["limit"] === "number" ? params["limit"] : 10;
+        return {
+          records: researchService.recentRecords(limit).map((record) => ({
+            recordId: record.recordId,
+            query: record.query,
+            sources: record.sources.length,
+            evidence: record.evidence.length,
+            verified: record.verification.citationsVerified,
+            finishedAt: record.finishedAt,
+          })),
+        };
+      });
+      ctx.logger.info(
+        `research: ready (backends: ${researchService.configuredBackends().map((backend) => backend.backendId).join(", ") || "none configured — set JINA_API_KEY or research.searxngUrl"})`,
+      );
     }
 
     ctx.logger.info(`${PLUGIN_NAME} plugin setup complete (phase 4 credentials + routing)`);

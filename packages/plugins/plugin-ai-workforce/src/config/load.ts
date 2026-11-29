@@ -156,6 +156,10 @@ function applyHostConfig(target: Record<string, unknown>, hostConfig: Record<str
     const existing = isPlainObject(target.routing) ? target.routing : {};
     target.routing = { ...existing, ...hostConfig.routing };
   }
+  if (isPlainObject(hostConfig.research)) {
+    const existing = isPlainObject(target.research) ? target.research : {};
+    target.research = { ...existing, ...hostConfig.research };
+  }
 }
 
 /**

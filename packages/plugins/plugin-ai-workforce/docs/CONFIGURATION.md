@@ -184,3 +184,14 @@ uses the portable real[] + in-process cosine path). Settings:
 Worker actions: memory-remember / memory-recall / memory-edit /
 memory-delete / memory-reembed / memory-sweep, plus the memory-stats data
 key. Records returned through the bridge never carry vectors.
+
+## Phase 6 — research infrastructure
+
+`features.research` ships enabled (Phase 6). Backends (in order):
+`research.searxngUrl` (a self-hosted SearXNG base URL — takes precedence)
+and the Jina free tier (JINA_API_KEY, the same key as Jina embeddings).
+Fail-closed with clear guidance when neither is configured. Settings:
+`research.maxSources` (default 12), `research.maxSubqueries` (default 4);
+`runtime.researchRecordPath` (default ~/.paperclip/awp/research-records.jsonl)
+persists records append-only. Worker actions: research-run (query +
+optional subqueries), research-list; research-stats data key.

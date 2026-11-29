@@ -88,7 +88,8 @@ export type FeatureId = (typeof FEATURES)[number];
 export const featuresSchema = z.strictObject({
   /** Phase 5 activates shared memory (the classification gate enforces the tier rules). */
   memory: z.boolean().default(true),
-  research: z.boolean().default(false),
+  /** Phase 6 activates the research infrastructure (free backends only). */
+  research: z.boolean().default(true),
   workforce: z.boolean().default(false),
   approvals: z.boolean().default(false),
   observability: z.boolean().default(false),
@@ -96,7 +97,27 @@ export const featuresSchema = z.strictObject({
 export type FeatureFlags = z.infer<typeof featuresSchema>;
 
 export function defaultFeatures(): FeatureFlags {
-  return { memory: true, research: false, workforce: false, approvals: false, observability: false };
+  return { memory: true, research: true, workforce: false, approvals: false, observability: false };
+}
+
+// ─── Research infrastructure (Phase 6) ─────────────────────────────────────
+
+export const researchConfigSchema = z.strictObject({
+  /**
+   * Self-hosted SearXNG drop-in URL (e.g. http://127.0.0.1:8888). When set,
+   * it takes precedence over the Jina free backend for research runs.
+   * A URL, never a secret.
+   */
+  searxngUrl: z.string().min(1).optional(),
+  /** Total source budget per research run. */
+  maxSources: z.number().int().positive().default(12),
+  /** Subquery budget per run (parallel execution). */
+  maxSubqueries: z.number().int().positive().default(4),
+});
+export type ResearchConfig = z.infer<typeof researchConfigSchema>;
+
+export function defaultResearch(): ResearchConfig {
+  return researchConfigSchema.parse({});
 }
 
 // ─── Shared memory (Phase 5) ────────────────────────────────────────────────
@@ -347,6 +368,8 @@ export const runtimeSchema = z.strictObject({
   paidAuthorizationStorePath: z.string().min(1).optional(),
   /** File path of the routing-decision journal. Default: ~/.paperclip/awp/routing-decisions.jsonl */
   routingLogPath: z.string().min(1).optional(),
+  /** File path of the research-records journal. Default: ~/.paperclip/awp/research-records.jsonl */
+  researchRecordPath: z.string().min(1).optional(),
 });
 export type RuntimeConfig = z.infer<typeof runtimeSchema>;
 
@@ -369,6 +392,7 @@ export const platformConfigSchema = z
     credentials: z.array(credentialBindingSchema).default([]),
     routing: routingConfigSchema.default(defaultRouting()),
     memory: memoryConfigSchema.default(defaultMemory()),
+    research: researchConfigSchema.default(defaultResearch()),
     runtime: runtimeSchema.default(defaultRuntime()),
   })
   .superRefine((config, ctx) => {

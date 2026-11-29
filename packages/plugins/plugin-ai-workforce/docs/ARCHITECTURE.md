@@ -238,3 +238,30 @@ Invariants (test-enforced against a real embedded Postgres):
 - Retrieval degrades to keyword-only explicitly (similarity null, keyword
   rank marked); mixed embedding dimensions never mix in vector search.
 - Re-embedding batches re-gate every record through current policy.
+
+## Phase 6 — research infrastructure (provider-neutral)
+
+Free backends only (verified terms): the Jina free-tier key (search +
+reader) and a self-hosted SearXNG drop-in take precedence when configured.
+No paid search API is used by default. Citation integrity is structural:
+evidence quotes are verbatim source text with recorded offsets, and the
+verification pass re-checks every quote against its source — fabricated
+sources are impossible by construction and detected on verification.
+
+```
+src/research/
+  types.ts        ResearchBackend contract, sources, records, verification
+  backends.ts     Jina free backend (search + reader) + parsing
+  searxng.ts      SearXNG drop-in (self-hosted; local retrieval + extraction)
+  extract.ts      readable-text extraction + salient quotes + quality
+  service.ts      parallel subqueries, URL/content dedup, evidence with
+                  verbatim citations, verification pass, consolidated
+                  report, append-only JSONL persistence with provenance
+```
+
+Guarantees (test-enforced): parallel subtask execution with failure
+recovery (failed subqueries and sources are recorded, never fabricated);
+duplicate detection by normalized URL (scheme/tracking/fragment
+equivalence) and content hash; every claim in the consolidated report
+carries a source citation; sources carry URLs and retrieval timestamps;
+records persist append-only with owner-only permissions.

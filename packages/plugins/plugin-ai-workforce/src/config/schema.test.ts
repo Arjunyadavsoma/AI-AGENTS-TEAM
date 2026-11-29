@@ -19,13 +19,18 @@ describe("platformConfigSchema defaults", () => {
     expect(config.providers.mistral?.credentialClass).toBe("paid");
     expect(config.providers.ollama?.credentialClass).toBe("free-local");
     expect(config.providers.groq?.credentialClass).toBe("free");
-    // Features activate with their phases: memory shipped with Phase 5 (the
-    // classification gate enforces the tier rules); later features stay off.
-    expect(config.features).toEqual({ memory: true, research: false, workforce: false, approvals: false, observability: false });
+    // Features activate with their phases: memory shipped with Phase 5 and
+    // research with Phase 6 (the classification gate and free backends
+    // govern them); later features stay off.
+    expect(config.features).toEqual({ memory: true, research: true, workforce: false, approvals: false, observability: false });
     // Phase 5 memory defaults.
     expect(config.memory.localEmbeddingOptIn).toBe(false);
     expect(config.memory.defaultTtlDays).toBe(180);
     expect(config.memory.recallK).toBe(8);
+    // Phase 6 research defaults (free backends only).
+    expect(config.research.searxngUrl).toBeUndefined();
+    expect(config.research.maxSources).toBe(12);
+    expect(config.research.maxSubqueries).toBe(4);
   });
 
   it("keeps all four classification tiers with the approved eligibility matrix", () => {
