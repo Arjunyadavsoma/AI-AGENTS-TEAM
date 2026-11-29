@@ -8,20 +8,33 @@ import {
 } from "./paid-authorization/store.js";
 import { ProviderHubService } from "./providers/hub/service.js";
 import { FileActivationStore, defaultProviderStatePath } from "./providers/hub/state.js";
+import { defaultRoutingLogPath } from "./routing/analytics.js";
 
 const PLUGIN_NAME = "ai-workforce";
-const HEALTH_MESSAGE = "AI Workforce Platform provider hub ready (phase 3)";
+const HEALTH_MESSAGE = "AI Workforce Platform ready (phase 4: credentials + quota-aware routing)";
 
 /**
- * Phase 3 worker: wires the Provider Hub backend to the host bridge. The UI
- * page (ProviderHubPage) reads `providers` data and calls the registered
- * actions; every action runs real logic over the provider layer — health
- * checks, discovery, and the audited activation store. All outbound requests
- * go through ctx.http.fetch under the `http.outbound` capability.
+ * Phase 4 worker: wires the Provider Hub backend to the host bridge.
+ * Credentials arrive as secret_ref bindings in the operator's host plugin
+ * configuration (ctx.config) and resolve through the host vault
+ * (ctx.secrets, `secrets.read-ref` capability) at call time — raw values
+ * never enter the plugin. Data keys: `providers` (masked snapshot) and
+ * `routing` (decisions, usage rollups, pool quota, in-flight). Actions run
+ * real backend logic; all outbound requests go through ctx.http.fetch under
+ * the `http.outbound` capability.
  */
 const plugin = definePlugin({
   async setup(ctx) {
-    const config = loadPlatformConfig();
+    // Host plugin configuration: credential bindings (secret_ref vault
+    // references) + routing section. The file/env config path stays
+    // secret-free by design; the host config never contains raw values.
+    let hostConfig: Record<string, unknown> = {};
+    try {
+      hostConfig = await ctx.config.get();
+    } catch {
+      hostConfig = {}; // optional: the env bridge still serves CLI-style runs
+    }
+    const config = loadPlatformConfig({ env: process.env, hostConfig });
     const service = new ProviderHubService({
       config,
       activationStore: new FileActivationStore(config.runtime.providerStatePath ?? defaultProviderStatePath()),
@@ -29,13 +42,21 @@ const plugin = definePlugin({
         new FileAuthorizationStore(config.runtime.paidAuthorizationStorePath ?? defaultPaidAuthorizationStorePath()),
       ),
       fetchImpl: (input: URL | RequestInfo, init?: RequestInit) => ctx.http.fetch(normalizeUrl(input), init),
+      credentials: config.credentials,
+      secretsClient: {
+        // Narrow adapter over the host's ctx.secrets (PluginSecretsClient).
+        resolve: (ref, options) => ctx.secrets.resolve(ref, options),
+      },
+      routingLogPath: config.runtime.routingLogPath ?? defaultRoutingLogPath(),
     });
 
     ctx.data.register("providers", async () => service.snapshot());
+    ctx.data.register("routing", async () => service.routingSnapshot());
 
     ctx.actions.register("test-connection", async (params: Record<string, unknown>) => {
       const providerId = requiredString(params, "providerId");
-      return service.testConnection(providerId);
+      const credentialId = optionalString(params, "credentialId");
+      return service.testConnection(providerId, credentialId);
     });
 
     ctx.actions.register("set-provider-enabled", async (params: Record<string, unknown>) => {
@@ -47,10 +68,35 @@ const plugin = definePlugin({
 
     ctx.actions.register("refresh-models", async (params: Record<string, unknown>) => {
       const providerId = requiredString(params, "providerId");
-      return service.refreshModels(providerId);
+      const credentialId = optionalString(params, "credentialId");
+      return service.refreshModels(providerId, credentialId);
     });
 
-    ctx.logger.info(`${PLUGIN_NAME} plugin setup complete (phase 3 provider hub)`);
+    ctx.actions.register("validate-credential", async (params: Record<string, unknown>) => {
+      const credentialId = requiredString(params, "credentialId");
+      return service.validateCredential(credentialId);
+    });
+
+    ctx.actions.register("set-credential-enabled", async (params: Record<string, unknown>) => {
+      const credentialId = requiredString(params, "credentialId");
+      const enabled = params["enabled"] === true;
+      const actor = optionalString(params, "actor") ?? "provider-hub";
+      return service.setCredentialEnabled(credentialId, enabled);
+    });
+
+    ctx.actions.register("preview-routing", async (params: Record<string, unknown>) => {
+      const strategy = optionalString(params, "strategy");
+      const allowedProviders = Array.isArray(params["allowedProviders"])
+        ? (params["allowedProviders"] as unknown[]).filter((value): value is string => typeof value === "string")
+        : undefined;
+      return service.previewRouting({
+        request: { messages: [{ role: "user", content: "routing preview" }] },
+        strategy: strategy === undefined ? undefined : (strategy as never),
+        allowedProviders,
+      });
+    });
+
+    ctx.logger.info(`${PLUGIN_NAME} plugin setup complete (phase 4 credentials + routing)`);
   },
 
   async onHealth() {

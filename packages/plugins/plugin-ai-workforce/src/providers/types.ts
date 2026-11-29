@@ -128,6 +128,23 @@ export interface DataUseTermsInfo {
   sourceUrl: string;
 }
 
+/**
+ * Structured, PUBLISHED quota numbers (Phase 4 quota ledger). Only numbers the
+ * official docs actually publish appear here; anything absent is UNKNOWN and
+ * is enforced at runtime via 429 handling, never guessed or assumed.
+ */
+export interface QuotaLimits {
+  requestsPerMinute?: number;
+  requestsPerDay?: number;
+  tokensPerMinute?: number;
+  tokensPerDay?: number;
+  /** Which requests the published limits apply to (free-tier models, all models…). */
+  appliesTo: "free-tier-models" | "all-models";
+  /** Why these numbers (verification note). */
+  note: string;
+  sourceUrl: string;
+}
+
 export interface ProviderVerification {
   /** Date the provider facts were verified against the source URLs. */
   verifiedAt: string;
@@ -153,6 +170,8 @@ export interface ProviderDefinition {
   };
   capabilities: ProviderCapabilities;
   quotaScope: QuotaScopeInfo;
+  /** Structured published quota numbers for the Phase 4 ledger (null/absent = UNKNOWN, runtime-enforced). */
+  quotaLimits?: QuotaLimits;
   dataUseTerms: DataUseTermsInfo;
   paymentRequired: boolean;
   verification: ProviderVerification;

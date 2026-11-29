@@ -154,3 +154,53 @@ Phase 3 investigation confirmed upstream's AI connections model gateway/local
 coding-tool connections, not API-provider LLM calls, so the plugin defines
 this service surface itself (the extension-point map's "AI providers" row).
 
+
+## Phase 4 — credentials, quota-aware routing and cost controls
+
+Paperclip-native credential management on the host's connections/secrets
+infrastructure. Credentials arrive as `secret_ref` vault bindings in the
+operator's host plugin configuration (`ctx.config`, declared in the manifest's
+`instanceConfigSchema`) and resolve at call time through `ctx.secrets` under
+the `secrets.read-ref` capability — raw values never enter the plugin. The
+env-var bridge (GROQ_API_KEY etc.) remains for the CLI and tests only; under
+the host it yields nothing by host design (worker env sanitization, Phase 3.1
+finding F5).
+
+```
+src/routing/
+  types.ts             credential records, quota pools/limits, decisions
+  registry.ts          CredentialRegistry: host-config + env + local sources,
+                       quota pools, masked previews, in-flight admission
+  ledger.ts            QuotaLedger: pool-level counters vs PUBLISHED limits
+                       (pre-request) + runtime 429 exhaustion marks
+  analytics.ts         RoutingDecisionJournal: ring buffer + JSONL persistence
+  selection.ts         RoutingEngine: ten strategies, fallback chain,
+                       cancellation, free-tier-only automatic candidates
+```
+
+Invariants (all test-enforced, see src/routing/*.test.ts and
+src/providers/hub/routing.test.ts):
+
+- **Quota pools are the anti-bypass rule**: credentials sharing a poolId
+  share counters — multiple keys from one organization/project/account NEVER
+  multiply capacity. Separate pools (legitimately separate accounts/projects)
+  are separate capacity. Un-pooled host-config credentials collapse into one
+  shared pool per provider by default.
+- **Published limits only**: the ledger pre-blocks at numbers the official
+  docs publish (OpenRouter 20 RPM / 50 RPD without credits; SambaNova 20 RPM
+  / 20 RPD / 200K tokens/day per user). Unknown limits (Groq, Gemini per
+  project, paid orgs) are never guessed — the ledger tracks but does not
+  block, and runtime 429s mark the window exhausted instead.
+- **Automatic routing is free-tier only BY CONSTRUCTION**: paid providers
+  never enter the candidate set — not even when enabled, credentialed and
+  explicitly authorized. The Phase 3 eligibility guards remain as the second
+  belt; paid escalation does not exist anywhere in the engine.
+- **Pre-request enforcement**: quota admission runs before any network call,
+  at pool level; per-credential and per-pool in-flight caps gate dispatch.
+- **Every surface is masked**: snapshots, decisions, usage events and the
+  journal carry references and masked previews only — a planted probe value
+  never appears in any output (tested).
+- Routing analytics (decisions + usage rollups + pool quota + in-flight) are
+  served to the Provider Hub via the `routing` data key; `routeAndGenerate`
+  is the automatic entry used by later phases, with cancellation signals
+  honored between candidates.

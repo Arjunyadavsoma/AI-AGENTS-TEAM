@@ -321,3 +321,15 @@ providers requires explicitly supplied, authorized credentials and conscious
 quota usage. When the owner supplies keys, the same adapters can be exercised
 through the Provider Hub's Test connection / Refresh models actions, which
 run the identical code paths.
+
+### Phase 4 structured quota limits
+
+The provider definitions now carry a machine-readable `quotaLimits` field
+with PUBLISHED numbers only — the quota ledger pre-blocks at these per pool:
+OpenRouter 20 requests/min and 50 free-model requests/day (without purchased
+credits — the 1000/day tier requires credits, a paid state never entered
+automatically) and SambaNova 20 RPM / 20 requests/day / 200K tokens/day (per
+user). Groq (exact free-tier numbers unpublished as free-tier-specific),
+Gemini (per project, viewable in AI Studio), Cerebras and Mistral
+(organization-level, payment-gated) deliberately have NO structured limits:
+unknown is enforced at runtime through 429 handling — never guessed.

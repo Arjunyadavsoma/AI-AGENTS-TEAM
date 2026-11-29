@@ -2,13 +2,27 @@ import { useState, type CSSProperties } from "react";
 import { usePluginAction, usePluginData, type PluginPageProps } from "@paperclipai/plugin-sdk/ui";
 
 /**
- * Provider Hub (Phase 3): the administration page for the multi-provider AI
+ * Provider Hub (Phase 4): the administration page for the multi-provider AI
  * hub. Reads provider snapshots via the plugin bridge (real backend data:
- * activation state, credential status — masked only —, health, models, quota
- * scope, verification) and triggers real backend actions: test connection,
- * enable/disable (audited operator action), refresh models. No API keys are
- * ever displayed.
+ * activation, credential status — masked only —, health, models, quota
+ * scope + published limits) plus the routing snapshot (decisions, usage
+ * rollups, pool quota, in-flight), and triggers real backend actions:
+ * test connection, provider enable/disable (audited), refresh models,
+ * per-credential validate and enable/disable, routing preview. No API keys
+ * are ever displayed.
  */
+
+interface MaskedCredentialView {
+  id: string;
+  label: string;
+  source: string;
+  poolId: string;
+  enabled: boolean;
+  status: string;
+  maskedPreview: string | null;
+  lastValidatedAt?: string;
+  lastError?: string;
+}
 
 interface ProviderSummaryView {
   providerId: string;
@@ -19,9 +33,17 @@ interface ProviderSummaryView {
   enabled: boolean;
   enabledBy: string;
   credential: { configured: boolean; maskedPreview: string | null; reference: string };
+  credentials: MaskedCredentialView[];
   health: { state: string; lastErrorCategory?: string | null };
   models: { total: number; freeTierEligible: number };
   quotaScope: { level: string; description: string };
+  quotaLimits: {
+    requestsPerMinute?: number;
+    requestsPerDay?: number;
+    tokensPerMinute?: number;
+    tokensPerDay?: number;
+    note: string;
+  } | null;
   dataUseTerms: { trainsOnContent: string | boolean; summary: string };
   verification: { verifiedAt: string; docsUrl: string };
   paidAuthorization: { authorized: boolean; reason?: string } | null;
@@ -33,6 +55,33 @@ interface SnapshotView {
   providers: ProviderSummaryView[];
 }
 
+interface PoolQuotaView {
+  poolId: string;
+  providerId: string;
+  scopeLevel: string;
+  limitsKnown: boolean;
+  limits: { requestsPerMinute?: number; requestsPerDay?: number; tokensPerDay?: number } | null;
+  minute: { windowKey: string; requests: number; tokens: number; exhausted: boolean };
+  day: { windowKey: string; requests: number; tokens: number; exhausted: boolean };
+  credentialIds: string[];
+}
+
+interface RoutingView {
+  decisions: Array<{
+    id: string;
+    at: string;
+    strategy: string;
+    providerId: string;
+    modelId: string;
+    outcome: string;
+    reason: string;
+  }>;
+  usage: Array<{ providerId: string; modelId: string; requests: number; inputTokens: number; outputTokens: number }>;
+  pools: PoolQuotaView[];
+  inFlight: Array<{ credentialId: string; inFlight: number; poolId: string; poolInFlight: number }>;
+  strategy: string;
+}
+
 const CLASS_BADGES: Record<string, string> = {
   free: "#1a7f37",
   "free-local": "#6b7280",
@@ -40,11 +89,23 @@ const CLASS_BADGES: Record<string, string> = {
   unknown: "#9a6700",
 };
 
+const OUTCOME_COLORS: Record<string, string> = {
+  selected: "#1a7f37",
+  "fell-back": "#9a6700",
+  blocked: "#b35900",
+  failed: "#cf222e",
+  cancelled: "#6e7781",
+  exhausted: "#8250df",
+};
+
 export function ProviderHubPage(_props: PluginPageProps) {
   const providersQuery = usePluginData<SnapshotView>("providers", {});
+  const routingQuery = usePluginData<RoutingView>("routing", {});
   const testConnection = usePluginAction("test-connection");
   const setProviderEnabled = usePluginAction("set-provider-enabled");
   const refreshModels = usePluginAction("refresh-models");
+  const validateCredential = usePluginAction("validate-credential");
+  const setCredentialEnabled = usePluginAction("set-credential-enabled");
   const [pending, setPending] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -66,6 +127,7 @@ export function ProviderHubPage(_props: PluginPageProps) {
             : "done";
       setMessage(`${label}: ${detail}`);
       await providersQuery.refresh?.();
+      await routingQuery.refresh?.();
     } catch (error) {
       setMessage(`${label} failed: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
@@ -74,6 +136,7 @@ export function ProviderHubPage(_props: PluginPageProps) {
   }
 
   const providers = providersQuery.data?.providers ?? [];
+  const routing = routingQuery.data;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16, padding: 16, fontFamily: "inherit" }}>
@@ -87,7 +150,14 @@ export function ProviderHubPage(_props: PluginPageProps) {
         }}
       >
         <h2 style={{ margin: 0, fontSize: 20 }}>Provider Hub — AI Workforce Platform</h2>
-        <button onClick={() => void providersQuery.refresh?.()} disabled={providersQuery.loading} style={buttonStyle}>
+        <button
+          onClick={() => {
+            void providersQuery.refresh?.();
+            void routingQuery.refresh?.();
+          }}
+          disabled={providersQuery.loading}
+          style={buttonStyle}
+        >
           {providersQuery.loading ? "Loading…" : "Refresh"}
         </button>
       </header>
@@ -101,7 +171,8 @@ export function ProviderHubPage(_props: PluginPageProps) {
 
       <p style={{ margin: 0, color: "#57606a", fontSize: 13 }}>
         {providers.length} verified providers · facts verified 2026-11-29 from official documentation · paid providers
-        stay disabled by default and require explicit, signed authorization before any paid request.
+        stay disabled by default and require explicit, signed authorization before any paid request · automatic routing
+        is free-tier only.
       </p>
 
       <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -135,6 +206,13 @@ export function ProviderHubPage(_props: PluginPageProps) {
                 models: {provider.models.total} ({provider.models.freeTierEligible} free-tier)
               </span>
               <span>
+                published limits:{" "}
+                {provider.quotaLimits
+                  ? `${provider.quotaLimits.requestsPerMinute ?? "?"} RPM / ${provider.quotaLimits.requestsPerDay ?? "?"} RPD` +
+                    (provider.quotaLimits.tokensPerDay ? ` / ${(provider.quotaLimits.tokensPerDay / 1000).toFixed(0)}K tokens/day` : "")
+                  : "unknown — runtime-enforced (429 handling)"}
+              </span>
+              <span>
                 trains on content:{" "}
                 {provider.dataUseTerms.trainsOnContent === true
                   ? "yes (free tier)"
@@ -143,6 +221,77 @@ export function ProviderHubPage(_props: PluginPageProps) {
                     : "unknown"}
               </span>
             </div>
+
+            {provider.credentials.length > 0 ? (
+              <div style={{ marginTop: 10, borderTop: "1px solid #eaeef2", paddingTop: 8 }}>
+                <div style={{ fontSize: 12, color: "#57606a", marginBottom: 6 }}>
+                  credentials ({provider.credentials.length}) — same pool = shared quota (keys never multiply capacity)
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  {provider.credentials.map((credential) => (
+                    <div
+                      key={credential.id}
+                      style={{
+                        display: "flex",
+                        flexWrap: "wrap",
+                        gap: 8,
+                        alignItems: "center",
+                        fontSize: 12,
+                        color: "#333",
+                      }}
+                    >
+                      <span style={{ ...badgeStyle, background: credential.enabled ? "#1a7f37" : "#6e7781" }}>
+                        {credential.enabled ? "on" : "off"}
+                      </span>
+                      <strong>{credential.label}</strong>
+                      <code style={{ background: "#f6f8fa", padding: "1px 6px", borderRadius: 4 }}>
+                        {credential.maskedPreview ?? credential.id}
+                      </code>
+                      <span style={{ color: "#57606a" }}>pool: {credential.poolId}</span>
+                      <span
+                        style={{
+                          ...badgeStyle,
+                          background:
+                            credential.status === "valid"
+                              ? "#1a7f37"
+                              : credential.status === "invalid" || credential.status === "unresolvable"
+                                ? "#b35900"
+                                : "#6e7781",
+                        }}
+                      >
+                        {credential.status}
+                      </span>
+                      <span style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
+                        <button
+                          style={buttonStyle}
+                          disabled={pending !== null}
+                          onClick={() =>
+                            void run("validate-credential", validateCredential, { credentialId: credential.id })
+                          }
+                        >
+                          Validate
+                        </button>
+                        <button
+                          style={buttonStyle}
+                          disabled={pending !== null}
+                          onClick={() =>
+                            void run("set-credential-enabled", setCredentialEnabled, {
+                              credentialId: credential.id,
+                              enabled: !credential.enabled,
+                            })
+                          }
+                        >
+                          {credential.enabled ? "Disable" : "Enable"}
+                        </button>
+                      </span>
+                      {credential.lastError ? (
+                        <span style={{ color: "#b35900", width: "100%" }}>{credential.lastError}</span>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
 
             {provider.paidAuthorization && !provider.paidAuthorization.authorized ? (
               <div style={{ marginTop: 8, fontSize: 12, color: "#b35900" }}>
@@ -193,6 +342,7 @@ export function ProviderHubPage(_props: PluginPageProps) {
             {expanded === provider.providerId ? (
               <div style={{ marginTop: 12, borderTop: "1px solid #d0d7de", paddingTop: 12, fontSize: 13 }}>
                 <p style={{ marginTop: 0 }}>{provider.quotaScope.description}</p>
+                {provider.quotaLimits ? <p>{provider.quotaLimits.note}</p> : null}
                 <p>{provider.dataUseTerms.summary}</p>
                 {provider.notes.length > 0 ? (
                   <ul style={{ margin: 0, paddingLeft: 18 }}>
@@ -209,6 +359,95 @@ export function ProviderHubPage(_props: PluginPageProps) {
           </article>
         ))}
       </div>
+
+      <section style={cardStyle}>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+          <h3 style={{ margin: 0, fontSize: 15 }}>Routing &amp; quota</h3>
+          <span style={{ ...badgeStyle, background: "#0969da" }}>
+            strategy: {routing?.strategy ?? "free-first"}
+          </span>
+          <span style={{ color: "#57606a", fontSize: 12 }}>
+            automatic routing is free-tier only — paid escalation does not exist
+          </span>
+        </div>
+
+        {routing ? (
+          <>
+            <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 10 }}>
+              {routing.pools.length === 0 ? (
+                <div style={{ fontSize: 12, color: "#57606a" }}>No quota pools yet (no credentials configured).</div>
+              ) : (
+                routing.pools.map((pool) => (
+                  <div
+                    key={pool.poolId}
+                    style={{
+                      display: "flex",
+                      flexWrap: "wrap",
+                      gap: 10,
+                      fontSize: 12,
+                      color: "#333",
+                      borderBottom: "1px solid #eaeef2",
+                      paddingBottom: 6,
+                    }}
+                  >
+                    <strong style={{ minWidth: 140 }}>{pool.poolId}</strong>
+                    <span style={{ color: "#57606a" }}>
+                      {pool.providerId} · {pool.scopeLevel} · {pool.credentialIds.length} credential(s)
+                    </span>
+                    <span>
+                      minute: {pool.minute.requests}
+                      {pool.limits?.requestsPerMinute !== undefined ? `/${pool.limits.requestsPerMinute}` : ""}
+                      {pool.minute.exhausted ? " (exhausted)" : ""}
+                    </span>
+                    <span>
+                      day: {pool.day.requests}
+                      {pool.limits?.requestsPerDay !== undefined ? `/${pool.limits.requestsPerDay}` : ""}
+                      {pool.day.exhausted ? " (exhausted)" : ""}
+                    </span>
+                    <span>
+                      {pool.limitsKnown
+                        ? `tokens/day: ${pool.day.tokens}${pool.limits?.tokensPerDay !== undefined ? `/${pool.limits.tokensPerDay}` : ""}`
+                        : "limits unknown — runtime-enforced"}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div style={{ marginTop: 12 }}>
+              <div style={{ fontSize: 12, color: "#57606a", marginBottom: 6 }}>
+                recent routing decisions (newest first)
+              </div>
+              {routing.decisions.length === 0 ? (
+                <div style={{ fontSize: 12, color: "#57606a" }}>No routing decisions recorded yet.</div>
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                  {routing.decisions.slice(0, 20).map((decision) => (
+                    <div
+                      key={decision.id}
+                      style={{ display: "flex", flexWrap: "wrap", gap: 8, fontSize: 12, color: "#333" }}
+                    >
+                      <span style={{ color: "#8b949e", minWidth: 60 }}>{decision.at.slice(11, 19)}</span>
+                      <span
+                        style={{ ...badgeStyle, background: OUTCOME_COLORS[decision.outcome] ?? "#6e7781" }}
+                      >
+                        {decision.outcome}
+                      </span>
+                      <span>
+                        {decision.providerId}/{decision.modelId}
+                      </span>
+                      <span style={{ color: "#57606a" }}>{decision.strategy}</span>
+                      <span style={{ color: "#57606a", flex: 1, minWidth: 200 }}>{decision.reason}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </>
+        ) : (
+          <div style={{ marginTop: 8, fontSize: 12, color: "#57606a" }}>Loading routing analytics…</div>
+        )}
+      </section>
     </div>
   );
 }

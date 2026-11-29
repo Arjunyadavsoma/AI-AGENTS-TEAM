@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { DATA_TIERS, type DataTier } from "../classification/tiers.js";
+import { ROUTING_STRATEGIES } from "../routing/types.js";
 
 // ─── Providers ─────────────────────────────────────────────────────────────
 
@@ -265,6 +266,57 @@ export type ModelOverride = z.infer<typeof modelOverrideSchema>;
 export const modelsSchema = z.record(z.string(), z.array(modelOverrideSchema).default([]));
 export type ModelsConfig = z.infer<typeof modelsSchema>;
 
+// ─── Credentials (Phase 4: host plugin-config ONLY) ──────────────────────────
+
+/**
+ * Credential bindings reach the platform ONLY through the operator's host
+ * plugin configuration (ctx.config — secret_ref vault bindings resolved at
+ * runtime via ctx.secrets). The configuration FILE cannot carry them: the
+ * loader's assertNoSecretKeys guard rejects the key names by design
+ * (fail-closed), and no AWP_* environment variable can express them. The
+ * env-var bridge (GROQ_API_KEY etc.) remains for the CLI and tests only.
+ */
+export const credentialBindingSchema = z.strictObject({
+  id: z.string().min(1),
+  providerId: z.string().min(1),
+  label: z.string().optional(),
+  /**
+   * Quota pool: credentials sharing a poolId share quota (multiple keys in
+   * one organization/project/account NEVER multiply capacity). Different
+   * pools are legitimately separate accounts/projects.
+   */
+  poolId: z.string().min(1).optional(),
+  /** A host vault secret_ref binding (shape-validated in the registry; never a raw value). */
+  secretRef: z.unknown(),
+  enabled: z.boolean().optional(),
+});
+export type CredentialBinding = z.infer<typeof credentialBindingSchema>;
+
+// ─── Routing (Phase 4) ─────────────────────────────────────────────────────
+
+export const routingStrategySchema = z.enum(ROUTING_STRATEGIES);
+export type RoutingStrategyConfig = z.infer<typeof routingStrategySchema>;
+
+export const routingConfigSchema = z.strictObject({
+  /** Candidate ordering strategy for automatic (free-tier-only) routing. */
+  strategy: routingStrategySchema.default("free-first"),
+  /** Per-provider weights (weighted strategy). */
+  weights: z.record(z.string(), z.number().positive()).default({}),
+  /** Per-provider priorities, lower first (priority strategy). */
+  priorities: z.record(z.string(), z.number().int()).default({}),
+  /** In-flight cap per credential (per-credential concurrency enforcement). */
+  maxConcurrentPerCredential: z.number().int().positive().default(2),
+  /** In-flight cap per quota pool (shared-quota collapse extends to concurrency). */
+  maxConcurrentPerPool: z.number().int().positive().default(4),
+  /** How many candidates the fallback chain may try before exhaustion. */
+  maxCandidates: z.number().int().positive().default(3),
+});
+export type RoutingConfig = z.infer<typeof routingConfigSchema>;
+
+export function defaultRouting(): RoutingConfig {
+  return routingConfigSchema.parse({});
+}
+
 // ─── Runtime stores ─────────────────────────────────────────────────────────
 
 export const runtimeSchema = z.strictObject({
@@ -272,6 +324,8 @@ export const runtimeSchema = z.strictObject({
   providerStatePath: z.string().min(1).optional(),
   /** File path of the paid-authorization store. Default: ~/.paperclip/awp/paid-authorizations.json */
   paidAuthorizationStorePath: z.string().min(1).optional(),
+  /** File path of the routing-decision journal. Default: ~/.paperclip/awp/routing-decisions.jsonl */
+  routingLogPath: z.string().min(1).optional(),
 });
 export type RuntimeConfig = z.infer<typeof runtimeSchema>;
 
@@ -291,6 +345,8 @@ export const platformConfigSchema = z
     database: databaseSchema.default(defaultDatabase()),
     storage: storageSchema.default(defaultStorage()),
     models: modelsSchema.default({}),
+    credentials: z.array(credentialBindingSchema).default([]),
+    routing: routingConfigSchema.default(defaultRouting()),
     runtime: runtimeSchema.default(defaultRuntime()),
   })
   .superRefine((config, ctx) => {

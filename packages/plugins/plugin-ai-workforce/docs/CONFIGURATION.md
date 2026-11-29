@@ -126,3 +126,42 @@ handles `DATABASE_URL`; treat the file/env holding them accordingly.
 | Worker | hosting undecided, outbound-only, 2 per credential / 1 per agent |
 | Database | prepared statements auto, ssl auto |
 | Storage | upstream storage service |
+
+## Phase 4 — credentials and routing
+
+Credential bindings and the routing section come from the HOST plugin
+configuration (the plugin's settings in the Paperclip UI, declared in the
+manifest's `instanceConfigSchema`), never from the configuration file: the
+loader's secret-key guard rejects credential-shaped keys in files by design,
+and no AWP_* environment variable can express them. Shape:
+
+```json
+{
+  "credentials": [
+    {
+      "id": "work",
+      "providerId": "groq",
+      "label": "Groq — work account",
+      "poolId": "groq:org-work",
+      "secretRef": { "type": "secret_ref", "secretId": "…" },
+      "enabled": true
+    }
+  ],
+  "routing": {
+    "strategy": "free-first",
+    "weights": { "groq": 10 },
+    "priorities": { "gemini": 1 },
+    "maxConcurrentPerCredential": 2,
+    "maxConcurrentPerPool": 4,
+    "maxCandidates": 3
+  }
+}
+```
+
+Pool rule: credentials from the SAME organization/project/account MUST share a
+`poolId` (shared limits — keys never multiply capacity). Separate accounts use
+separate pool ids and are separate, legitimate capacity. Strategies:
+free-first (default), local-first, round-robin, weighted, priority,
+capability, latency, least-used, most-quota, explicit. `runtime.routingLogPath`
+(default `~/.paperclip/awp/routing-decisions.jsonl`) persists routing
+decisions and usage events append-only.

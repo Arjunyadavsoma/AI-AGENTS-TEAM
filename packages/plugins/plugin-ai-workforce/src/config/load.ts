@@ -110,6 +110,13 @@ export interface LoadPlatformConfigOptions {
   file?: unknown;
   /** Environment overrides; defaults to process.env. Only the AWP_* allowlist is read. */
   env?: Record<string, string | undefined>;
+  /**
+   * The operator's host plugin configuration (ctx.config.get()). The ONLY
+   * source for credential bindings (secret_ref vault references) and the
+   * authoritative routing section. Never contains raw secret values — the
+   * host replaces bound fields with vault references.
+   */
+  hostConfig?: Record<string, unknown>;
 }
 
 export function loadPlatformConfig(options: LoadPlatformConfigOptions = {}): PlatformConfig {
@@ -125,6 +132,7 @@ export function loadPlatformConfig(options: LoadPlatformConfigOptions = {}): Pla
   if (options.file !== undefined) assertNoSecretKeys(options.file);
 
   const merged = mergeFileWithDefaults(options.file);
+  applyHostConfig(merged, options.hostConfig);
   applyEnvOverrides(merged, env);
 
   const result = platformConfigSchema.safeParse(merged);
@@ -132,6 +140,22 @@ export function loadPlatformConfig(options: LoadPlatformConfigOptions = {}): Pla
     throw new Error(`Invalid platform configuration:\n${z.prettifyError(result.error)}`);
   }
   return deepFreeze(result.data);
+}
+
+/**
+ * Merges the recognized host-plugin-config sections (credentials, routing).
+ * The file source cannot provide credentials — assertNoSecretKeys rejects
+ * credential-shaped keys by design — so secret_ref bindings enter here only.
+ */
+function applyHostConfig(target: Record<string, unknown>, hostConfig: Record<string, unknown> | undefined): void {
+  if (!hostConfig) return;
+  if (Array.isArray(hostConfig.credentials)) {
+    target.credentials = hostConfig.credentials;
+  }
+  if (isPlainObject(hostConfig.routing)) {
+    const existing = isPlainObject(target.routing) ? target.routing : {};
+    target.routing = { ...existing, ...hostConfig.routing };
+  }
 }
 
 /**

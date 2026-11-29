@@ -226,6 +226,15 @@ export const openrouterDefinition: ProviderDefinition = {
       "Free-model limits are per ACCOUNT (organization): extra accounts or API keys do not raise them. Without purchased credits: 20 requests/min, 50 free-model requests/day; with ≥10 credits purchased: 1000 free-model requests/day.",
     sourceUrl: "https://openrouter.ai/docs/limits",
   },
+  // Published free-model numbers (Phase 4 ledger): the WITHOUT-credits tier —
+  // the 1000/day tier requires purchased credits (a paid state, never automatic).
+  quotaLimits: {
+    requestsPerMinute: 20,
+    requestsPerDay: 50,
+    appliesTo: "free-tier-models",
+    note: "Without purchased credits: 20 requests/min and 50 free-model requests/day per account. The 1000/day tier requires ≥10 purchased credits — a paid state this platform never enters automatically.",
+    sourceUrl: "https://openrouter.ai/docs/limits",
+  },
   dataUseTerms: {
     trainsOnContent: "unknown",
     summary:
@@ -349,6 +358,16 @@ export const sambanovaDefinition: ProviderDefinition = {
     level: "account",
     description:
       "Free tier applies when no payment method is linked; limits are per USER (account-effective): each user can generate and use up to 25 API keys (https://docs.sambanova.ai/docs/en/get-started/api-keys-urls.md), and adding keys never multiplies quota. Free: gpt-oss-120b and gemma-4-31B-it at 20 RPM / 20 requests/day / 200K tokens/day. Developer tier (payment linked): 60 RPM / 12K RPD per model, 20M tokens/day across models.",
+    sourceUrl: "https://docs.sambanova.ai/docs/en/models/rate-limits.md",
+  },
+  // Published free-tier numbers (Phase 4 ledger): per USER, so each quota POOL
+  // (one user's account) carries these. Unknown per-model numbers stay out.
+  quotaLimits: {
+    requestsPerMinute: 20,
+    requestsPerDay: 20,
+    tokensPerDay: 200_000,
+    appliesTo: "free-tier-models",
+    note: "Free tier (no payment method linked): gpt-oss-120b and gemma-4-31B-it at 20 RPM / 20 requests/day / 200K tokens/day, per user. Other models' limits are unpublished (unknown) — runtime-enforced via 429 handling.",
     sourceUrl: "https://docs.sambanova.ai/docs/en/models/rate-limits.md",
   },
   dataUseTerms: {
