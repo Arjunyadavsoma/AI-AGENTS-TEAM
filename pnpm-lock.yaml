@@ -763,6 +763,9 @@ importers:
       '@paperclipai/plugin-sdk':
         specifier: workspace:*
         version: link:../sdk
+      postgres:
+        specifier: ^3.4.9
+        version: 3.4.9(patch_hash=7s673zkrux4f7d7y4kyzk7opyu)
       zod:
         specifier: ^4.6.6
         version: 4.6.7
@@ -779,9 +782,6 @@ importers:
       '@types/react-dom':
         specifier: ^19.2.5
         version: 19.2.5(@types/react@19.2.18)
-      postgres:
-        specifier: ^3.4.9
-        version: 3.4.9(patch_hash=7s673zkrux4f7d7y4kyzk7opyu)
       react:
         specifier: ^19.2.8
         version: 19.2.8
@@ -8298,6 +8298,7 @@ packages:
 
   opencode-ai@1.18.34:
     resolution: {integrity: sha512-9WUS2T0t4HHDVzXvuwTHF0nvhXvZ9mQ0r+ozCvKdJu0LVoQpOzqAW4qWTC3ygNc5Oedcc7j+Oct24JYlQYnySA==}
+    cpu: [arm64, x64]
     os: [darwin, linux, win32]
     hasBin: true
 
