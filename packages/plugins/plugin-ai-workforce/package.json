@@ -1,0 +1,35 @@
+{
+  "name": "@paperclipai/plugin-ai-workforce",
+  "version": "0.1.0",
+  "description": "AI Workforce Platform plugin: provider hub, quota-aware routing, classification-gated shared memory, research tooling and workforce collaboration. Phase 2 foundation: configuration, data-classification policy and Neon/pgvector database checks.",
+  "type": "module",
+  "private": true,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "paperclipPlugin": {
+    "manifest": "./dist/manifest.js",
+    "worker": "./dist/worker.js"
+  },
+  "scripts": {
+    "prebuild": "pnpm --filter @paperclipai/plugin-sdk ensure-build-deps",
+    "build": "tsc",
+    "clean": "rm -rf dist",
+    "typecheck": "pnpm --filter @paperclipai/plugin-sdk ensure-build-deps && tsc --noEmit",
+    "local-ci": "bash scripts/local-ci.sh"
+  },
+  "dependencies": {
+    "@paperclipai/plugin-sdk": "workspace:*",
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "@paperclipai/db": "workspace:*",
+    "@types/node": "^24.0.0",
+    "postgres": "^3.4.9",
+    "typescript": "^7.0.2",
+    "vitest": "^5.0.3"
+  },
+  "engines": {
+    "node": ">=24.11.0"
+  }
+}

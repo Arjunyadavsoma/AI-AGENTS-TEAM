@@ -1,0 +1,61 @@
+# @paperclipai/plugin-ai-workforce
+
+AI Workforce Platform plugin for Paperclip — provider hub, quota-aware
+routing, classification-gated shared memory, research tooling and workforce
+collaboration, built **plugin-first** on upstream Paperclip extension points
+(approved project baseline).
+
+**Status: Phase 2 foundation.** This package currently ships the foundation
+only — a valid plugin skeleton (manifest + worker), the platform
+configuration system (zero-cost and data-classification policy enforced at the
+schema level), and the Neon/pgvector database checks. Every later phase adds
+exactly the capabilities it implements:
+
+| Phase | Adds | Status |
+| --- | --- | --- |
+| 2 | Plugin skeleton, config system, db foundation, docs | **this release** |
+| 3 | Provider AI Hub (unified interface + adapters) | not started |
+| 4 | Credential registry + routing engine | not started |
+| 5 | Shared memory + classification-gated embeddings | not started |
+| 6 | Research backend interface + first backend | not started |
+| 7 | Workforce org templates + collaboration | not started |
+| 8 | Approval policies + autonomy enforcement | not started |
+| 9 | Observability + budget analytics | not started |
+| 10 | Hosting/deployment (hosting stays undecided until then) | not started |
+| 11 | Security hardening + production validation | not started |
+
+## Quick start
+
+```bash
+corepack pnpm install --frozen-lockfile
+corepack pnpm --filter @paperclipai/plugin-ai-workforce run typecheck
+corepack pnpm --filter @paperclipai/plugin-ai-workforce exec vitest run
+```
+
+Full local CI (install preflight, typecheck, platform tests, baseline suites):
+
+```bash
+bash packages/plugins/plugin-ai-workforce/scripts/local-ci.sh
+```
+
+## Documentation
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — extension-point map: what
+  goes where, and which upstream mechanism each platform capability rides.
+- [docs/CONFIGURATION.md](docs/CONFIGURATION.md) — every `AWP_*` variable, the
+  config file format, precedence, and the secrets policy.
+- [docs/SETUP.md](docs/SETUP.md) — environment setup, database modes
+  (embedded, local Docker, Neon pooled/direct), commands.
+- [docs/BRANCHING.md](docs/BRANCHING.md) — remotes, phase branches, weekly
+  upstream merges.
+- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) — common failures and
+  fixes.
+
+## What is deliberately NOT here
+
+- No provider adapters, credentials, routing, memory tables or UI — those
+  belong to Phases 3–9 and are added incrementally behind feature flags.
+- No second storage path, no second queue, no parallel connection model —
+  upstream mechanisms are reused (see ARCHITECTURE.md for the mapping).
+- No secrets in configuration — structurally impossible; see
+  CONFIGURATION.md.
