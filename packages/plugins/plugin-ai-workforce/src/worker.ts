@@ -362,6 +362,7 @@ const plugin = definePlugin({
 
     // ── Approval policies and autonomy enforcement (Phase 8) ────────────
     let approvalService: import("./approvals/service.js").ApprovalService | undefined;
+    let approvalConfigSignature = "";
     if (config.features.approvals) {
       const { ApprovalService, defaultApprovalStorePath } = await import("./approvals/service.js");
       // Phase 8.1: the audit signing secret arrives as a host-vault secret_ref
@@ -387,6 +388,46 @@ const plugin = definePlugin({
         log: (line) => ctx.logger.info(line),
       });
       await approvalService.load();
+
+      // Request-time refresh (the same pattern the provider hub uses): the
+      // approvals.signingSecretRef binding is company-scoped and never
+      // reaches worker setup — re-read per request and rebuild on change.
+      approvalConfigSignature = JSON.stringify(approvalsHostConfig);
+      const buildApprovals = (signingSecret: string | undefined): import("./approvals/service.js").ApprovalService => {
+        const service = new ApprovalService({
+          storePath: config.runtime.approvalStorePath ?? defaultApprovalStorePath(),
+          signingSecret,
+          log: (line) => ctx.logger.info(line),
+        });
+        return service;
+      };
+      const currentApprovals = async (params: Record<string, unknown>): Promise<import("./approvals/service.js").ApprovalService | undefined> => {
+        const companyId = typeof params["companyId"] === "string" ? params["companyId"].trim() : "";
+        if (companyId === "" || !approvalService) return approvalService;
+        try {
+          const companyConfig = await ctx.config.get(companyId);
+          const nextApprovals = (companyConfig["approvals"] ?? {}) as { signingSecretRef?: unknown };
+          const signature = JSON.stringify(nextApprovals);
+          if (signature !== approvalConfigSignature) {
+            approvalConfigSignature = signature;
+            let nextSecret: string | undefined;
+            if (isSecretRefBinding(nextApprovals.signingSecretRef)) {
+              nextSecret = await ctx.secrets
+                .resolve(nextApprovals.signingSecretRef, { configPath: "approvals.signingSecretRef" })
+                .catch(() => undefined);
+            }
+            const rebuilt = buildApprovals(nextSecret);
+            await rebuilt.load();
+            approvalService = rebuilt;
+            ctx.logger.info("approvals: rebuilt for company config change (signing secret binding updated)");
+          }
+        } catch (error) {
+          ctx.logger.warn(
+            `approvals: company config read failed (${error instanceof Error ? error.message : String(error)}) — serving the last known state`,
+          );
+        }
+        return approvalService;
+      };
       if (!approvalSigningSecret && !process.env["AWP_PAID_AUTH_SIGNING_SECRET"]) {
         ctx.logger.warn(
           "approvals: no signing secret bound (bind approvals.signingSecretRef in the plugin config, or set AWP_PAID_AUTH_SIGNING_SECRET on the instance) — approval decisions fail closed",
@@ -395,16 +436,17 @@ const plugin = definePlugin({
 
       ctx.data.register("approvals", async (params: Record<string, unknown>) => {
         const companyId = requiredString(params, "companyId");
-        const requests = approvalService!.list(companyId);
+        const active = (await currentApprovals(params))!;
+        const requests = active.list(companyId);
         const integrity = (() => {
           try {
-            return approvalService!.integrity();
+            return active.integrity();
           } catch {
             return { auditChain: { valid: false, entries: 0 }, fileSeal: null };
           }
         })();
         return {
-          requests: requests.map((request) => ({
+          requests: requests.map((request: import("./approvals/service.js").ApprovalRequest) => ({
             requestId: request.requestId,
             actionClass: request.actionClass,
             description: request.description,
@@ -418,7 +460,7 @@ const plugin = definePlugin({
       });
 
       ctx.actions.register("approval-request", async (params: Record<string, unknown>) => {
-        const request = await approvalService!.createRequest({
+        const request = await (await currentApprovals(params))!.createRequest({
           companyId: requiredString(params, "companyId"),
           actionClass: requiredString(params, "actionClass") as never,
           description: requiredString(params, "description"),
@@ -429,7 +471,7 @@ const plugin = definePlugin({
       });
 
       ctx.actions.register("approval-decide", async (params: Record<string, unknown>) => {
-        const request = await approvalService!.decide(
+        const request = await (await currentApprovals(params))!.decide(
           requiredString(params, "requestId"),
           params["decision"] === "approved" ? "approved" : "denied",
           optionalString(params, "decidedBy") ?? "approval-center",
@@ -441,7 +483,7 @@ const plugin = definePlugin({
       ctx.actions.register("approval-check", async (params: Record<string, unknown>) => {
         const companyId = requiredString(params, "companyId");
         const actionClass = requiredString(params, "actionClass") as never;
-        return { approved: approvalService!.isApproved(companyId, actionClass) };
+        return { approved: (await currentApprovals(params))!.isApproved(companyId, actionClass) };
       });
       ctx.logger.info("approvals: ready (policy engine + approval center; internal work autonomous, sensitive classes gated)");
     }
