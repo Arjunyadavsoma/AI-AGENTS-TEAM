@@ -82,7 +82,7 @@ const FEATURE_ENV_VARS: Record<FeatureId, string> = {
   observability: "AWP_FEATURE_OBSERVABILITY",
 };
 
-/** The complete allowlist of environment variables this loader reads. */
+/** The complete allowlist of environment variables this loader accepts. */
 export const KNOWN_AWP_ENV_VARS: readonly string[] = [
   ...Object.values(PROVIDER_ENV_VARS),
   ...Object.values(FEATURE_ENV_VARS),
@@ -93,6 +93,16 @@ export const KNOWN_AWP_ENV_VARS: readonly string[] = [
   "AWP_CLASSIFICATION_DEFAULT_TIER",
   "AWP_WORKER_HOSTING",
   "AWP_BUDGET_ON_FREE_EXHAUSTION",
+  "AWP_PROVIDER_STATE_PATH",
+  "AWP_PAID_AUTHORIZATION_STORE_PATH",
+  /**
+   * Allowlisted but deliberately NEVER mapped into the configuration: the
+   * paid-authorization signing secret is an instance secret read directly by
+   * the authorization CLI/authorizer (env-at-instance-level, the same pattern
+   * as upstream's PAPERCLIP_TOOL_ACTION_SIGNING_SECRET). It must never appear
+   * in a parsed config object, a configuration file, or a log line.
+   */
+  "AWP_PAID_AUTH_SIGNING_SECRET",
 ].sort();
 
 export interface LoadPlatformConfigOptions {
@@ -190,6 +200,16 @@ function applyEnvOverrides(target: Record<string, unknown>, env: Record<string, 
   if (hosting !== undefined && hosting !== "") setPath(target, ["worker", "hosting"], hosting);
   const exhaustion = env.AWP_BUDGET_ON_FREE_EXHAUSTION;
   if (exhaustion !== undefined && exhaustion !== "") setPath(target, ["budget", "onFreeExhaustion"], exhaustion);
+  const providerStatePath = env.AWP_PROVIDER_STATE_PATH;
+  if (providerStatePath !== undefined && providerStatePath !== "") {
+    setPath(target, ["runtime", "providerStatePath"], providerStatePath);
+  }
+  const paidAuthorizationStorePath = env.AWP_PAID_AUTHORIZATION_STORE_PATH;
+  if (paidAuthorizationStorePath !== undefined && paidAuthorizationStorePath !== "") {
+    setPath(target, ["runtime", "paidAuthorizationStorePath"], paidAuthorizationStorePath);
+  }
+  // AWP_PAID_AUTH_SIGNING_SECRET is allowlisted but intentionally never mapped
+  // (see KNOWN_AWP_ENV_VARS): it is an instance secret, not configuration.
 }
 
 function parseBool(name: string, raw: string | undefined): boolean | undefined {

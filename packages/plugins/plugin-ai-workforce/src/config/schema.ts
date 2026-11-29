@@ -241,6 +241,44 @@ export function defaultStorage(): StorageConfig {
   return { provider: "upstream-storage-service" };
 }
 
+// ─── Model overrides ──────────────────────────────────────────────────────
+
+/**
+ * Per-provider model registry overrides, applied over verified snapshots and
+ * discovered models (never replacing them entirely). Configured overrides let
+ * an operator pin a context window or free-tier status without a code change;
+ * the verified provider definitions remain the source of truth for endpoints,
+ * terms and quota scope.
+ */
+export const modelOverrideSchema = z.strictObject({
+  modelId: z.string().min(1),
+  displayName: z.string().optional(),
+  contextWindow: z.number().int().positive().optional(),
+  freeTier: z.enum(["free", "free-local", "paid", "unknown"]).optional(),
+  toolCalling: z.boolean().optional(),
+  structuredOutput: z.boolean().optional(),
+  streaming: z.boolean().optional(),
+  note: z.string().optional(),
+});
+export type ModelOverride = z.infer<typeof modelOverrideSchema>;
+
+export const modelsSchema = z.record(z.string(), z.array(modelOverrideSchema).default([]));
+export type ModelsConfig = z.infer<typeof modelsSchema>;
+
+// ─── Runtime stores ─────────────────────────────────────────────────────────
+
+export const runtimeSchema = z.strictObject({
+  /** File path of the provider activation state store. Default: ~/.paperclip/awp/provider-state.json */
+  providerStatePath: z.string().min(1).optional(),
+  /** File path of the paid-authorization store. Default: ~/.paperclip/awp/paid-authorizations.json */
+  paidAuthorizationStorePath: z.string().min(1).optional(),
+});
+export type RuntimeConfig = z.infer<typeof runtimeSchema>;
+
+export function defaultRuntime(): RuntimeConfig {
+  return {};
+}
+
 // ─── Root schema ────────────────────────────────────────────────────────────
 
 export const platformConfigSchema = z
@@ -252,6 +290,8 @@ export const platformConfigSchema = z
     worker: workerSchema.default(defaultWorker()),
     database: databaseSchema.default(defaultDatabase()),
     storage: storageSchema.default(defaultStorage()),
+    models: modelsSchema.default({}),
+    runtime: runtimeSchema.default(defaultRuntime()),
   })
   .superRefine((config, ctx) => {
     // The four canonical tiers must always be present (the loader merges

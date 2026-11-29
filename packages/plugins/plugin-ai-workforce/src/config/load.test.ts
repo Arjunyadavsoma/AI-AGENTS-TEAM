@@ -77,4 +77,27 @@ describe("loadPlatformConfig", () => {
       /Invalid platform configuration/,
     );
   });
+
+  it("maps runtime store paths but never surfaces the signing secret", () => {
+    const config = loadPlatformConfig({
+      env: {
+        AWP_PROVIDER_STATE_PATH: "/tmp/awp-state.json",
+        AWP_PAID_AUTHORIZATION_STORE_PATH: "/tmp/awp-authz.json",
+        AWP_PAID_AUTH_SIGNING_SECRET: "super-secret-value-must-never-appear",
+      },
+    });
+    expect(config.runtime.providerStatePath).toBe("/tmp/awp-state.json");
+    expect(config.runtime.paidAuthorizationStorePath).toBe("/tmp/awp-authz.json");
+    // The signing secret is allowlisted but deliberately never mapped: it must
+    // not surface anywhere in the parsed configuration.
+    expect(JSON.stringify(config)).not.toContain("super-secret-value-must-never-appear");
+  });
+
+  it("accepts model overrides in the configuration file", () => {
+    const config = loadPlatformConfig({
+      file: { models: { groq: [{ modelId: "openai/gpt-oss-120b", contextWindow: 131072, note: "pinned" }] } },
+      env: NO_ENV,
+    });
+    expect(config.models.groq).toEqual([{ modelId: "openai/gpt-oss-120b", contextWindow: 131072, note: "pinned" }]);
+  });
 });
