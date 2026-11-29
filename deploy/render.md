@@ -1,7 +1,7 @@
-# Deploying to Render (Phase 13)
+# Deploying to Render + Neon (Phase 13)
 
-Provider-neutral app, Render-specific wiring. This file contains no
-credentials — every secret is entered in Render's dashboard or the running
+Provider-neutral app, Render + Neon wiring. This file contains no
+credentials — every secret is entered in the Render dashboard or the running
 app's UI, never in the repository.
 
 ## What this deployment is
@@ -11,46 +11,67 @@ app's UI, never in the repository.
   Workforce plugin into the image. The server process embeds everything —
   plugin workers, the durable task queue, scheduled jobs and the agent
   runtime — so no separate background-worker service is required.
-- **One managed PostgreSQL** (`paperclip-db`): Render's managed database via
-  `DATABASE_URL`. The upstream server refuses to run authenticated+public
-  mode without an external PostgreSQL (verified: `authenticated public
-  deployments require DATABASE_URL`), so embedded Postgres is not an option
-  here — and not needed.
+- **PostgreSQL from Neon** (operator-authorized): the app talks to Neon's
+  POOLED endpoint (`DATABASE_URL`, hostname with the `-pooler` suffix) with
+  `DATABASE_PREPARED_STATEMENTS=false` — Neon's pooler runs PgBouncer in
+  transaction mode, which does not support named prepared statements, and
+  upstream exposes this exact switch (packages/db/src/client.ts). Boot
+  migrations run through Neon's DIRECT endpoint (`DATABASE_MIGRATION_URL`,
+  no `-pooler` suffix) — same database and branch, a full Postgres
+  connection, wired via server/src/config.ts. The upstream server refuses to
+  run authenticated+public mode without an external PostgreSQL (verified:
+  `authenticated public deployments require DATABASE_URL`), so embedded
+  Postgres is not an option — and Neon replaces the dev-only embedded
+  instance rather than duplicating it.
 - **Health check**: `GET /api/health` (upstream endpoint).
 - **Graceful shutdown**: upstream runs the app under `tini` with signal
   forwarding; Render stop signals drain cleanly.
-- **Persistence**: `/paperclip` (`PAPERCLIP_HOME`) holds instance config,
-  onboarding state and the AI Workforce plugin's file-backed stores (provider
-  state, approvals, workforce, research records, task queue, dev workflows).
-  Attach a disk for persistence (free web plans cannot; see render.yaml).
+- **Persistence split**: durable records (onboarding, workforce, approvals,
+  Vault bindings, queue state) live in Neon and survive redeploys/restarts.
+  `/paperclip` (`PAPERCLIP_HOME`) holds instance config and the plugin's
+  file-backed stores — on the free web plan it is ephemeral on
+  redeploy/restart (free instances cannot attach disks; upgrade and
+  uncomment the disk block in render.yaml for full persistence).
+- **Neon cold starts**: free Neon compute auto-suspends after inactivity;
+  the first request after a suspension pays a resume latency. That is a
+  platform behavior, not an app fault.
 
 ## Deploy steps (staging first)
 
 1. Push the branch with `render.yaml` to GitHub (see publication note — a
    rotated GitHub credential is required; the previously exposed token must
    not be used).
-2. In Render: **New → Blueprint**, select the repository and the
+2. In Neon: create the project (default branch is fine for staging). From
+   the Neon console Dashboard, copy BOTH connection strings for the same
+   database and branch:
+   - **Pooled** (the one marked "pooled", hostname contains `-pooler`) →
+     this becomes `DATABASE_URL`.
+   - **Direct** (hostname without `-pooler`) → this becomes
+     `DATABASE_MIGRATION_URL`.
+   Keep `?sslmode=require` on both (Neon requires TLS).
+3. In Render: **New → Blueprint**, select the repository and the
    `phase/13-render-deploy` branch. Render reads `render.yaml` and creates
-   the web service + `paperclip-db`. The free plans cost nothing; any plan
-   upgrade is a separate explicit action.
-3. First build takes a while (upstream multi-stage image: runner vendor pack
+   the web service, then prompts ONCE for the two `sync: false` secrets —
+   paste the Neon pooled and direct connection strings there. The free web
+   plan costs nothing; any plan upgrade is a separate explicit action.
+4. First build takes a while (upstream multi-stage image: runner vendor pack
    ~2.5 GB). Watch the build log; the image's ENTRYPOINT is upstream's
    `tini` + `docker-entrypoint.sh` (no `dockerCommand` override needed).
-4. After the first deploy, verify the URL matches
+5. After the first deploy, verify the URL matches
    `PAPERCLIP_PUBLIC_URL` (https://paperclip-ai-workforce.onrender.com).
    If Render suffixed the service name, set `PAPERCLIP_PUBLIC_URL` to the
    real URL in the dashboard and redeploy (config change, not code).
-5. Complete onboarding in the browser (creates the board user; Better Auth
-   login). The database is the Render-managed instance — migrations apply at
-   boot via `PAPERCLIP_MIGRATION_AUTO_APPLY=true` (additive, fail-closed
-   gates active; no destructive operations).
-6. Install the AI Workforce plugin (one-time, no redeploy): in the app, open
+6. Complete onboarding in the browser (creates the board user; Better Auth
+   login). The database is Neon — migrations apply at boot through the
+   DIRECT endpoint via `PAPERCLIP_MIGRATION_AUTO_APPLY=true` (additive,
+   fail-closed gates active; no destructive operations).
+7. Install the AI Workforce plugin (one-time, no redeploy): in the app, open
    the plugin management UI and install from the local path
    `/app/packages/plugins/plugin-ai-workforce` (the image bakes the built
    plugin; the path is inside the container). Or with an authenticated
    session: `POST /api/plugins/install` with
    `{"packageName":"/app/packages/plugins/plugin-ai-workforce","isLocalPath":true}`.
-7. Run the Phase F verification checklist below.
+8. Run the Phase F verification checklist below.
 
 ## AI providers (Groq) — later, at runtime
 
@@ -72,13 +93,14 @@ fallback exists in the codebase).
   databases only. Upstream gates refuse to start against a stale schema
   otherwise, and destructive operations are not automated.
 - For production: remove the auto-apply env and run `pnpm db:migrate` as a
-  reviewed release step against the Render database.
+  reviewed release step against the Neon DIRECT endpoint.
 
 ## Backup and restore
 
-- PostgreSQL: enable Render's managed backups (dashboard) or `pg_dump` on a
-  schedule; restore with `pg_restore` into a fresh Render database and
-  update `DATABASE_URL`.
+- PostgreSQL: Neon keeps point-in-time history per its plan (see the Neon
+  console); for extra safety `pg_dump` on a schedule against the DIRECT
+  endpoint and `pg_restore` into a fresh Neon project/branch, then update
+  the two connection strings in Render.
 - Plugin state (`/paperclip/.paperclip/awp/`): the plugin's `backup-create`
   action archives every durable state file; `backup-restore` restores
   verbatim after preserving a pre-restore safety copy. With a disk attached,
@@ -112,9 +134,10 @@ fallback exists in the codebase).
    and the queue replays
 10. Logs contain no credentials (Render log viewer; search for `key`,
     `token`, `postgres://`)
-11. Restart the web service — persistent data (instance config, plugin state)
-    survives **only with a disk attached**; on the free plan this is
-    ephemeral by platform limitation (documented in render.yaml)
+11. Restart the web service — durable database state (onboarding, Vault
+    bindings, queue records) survives in Neon; instance config and plugin
+    file-backed stores survive **only with a disk attached** (free plan:
+    ephemeral by platform limitation, documented in render.yaml)
 12. AI-dependent functionality (generation, live agent runs, live research)
     is BLOCKED until a Groq key is added via the Vault — expected and honest
 

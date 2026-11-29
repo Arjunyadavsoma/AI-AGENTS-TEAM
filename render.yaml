@@ -1,27 +1,42 @@
-# Render Blueprint — Paperclip AI Workforce (Phase 13)
+# Render Blueprint — Paperclip AI Workforce on Render + Neon (Phase 13)
 #
-# Deploys the AI-enabled application as ONE web service plus ONE managed
-# PostgreSQL. The architecture needs no separate background worker service:
+# Deploys the AI-enabled application as ONE web service, with PostgreSQL
+# provided by NEON (per operator authorization) instead of Render's managed
+# database. The architecture needs no separate background worker service:
 # the plugin worker, durable task queue, scheduled jobs and agent-runner
 # spawning all run inside the server process (verified against the upstream
 # architecture in docs/deploy/ and Phase 12's live verification).
 #
-# Costs: this blueprint defaults to Render's FREE plans so nothing is
+# Neon wiring (verified against the upstream database client):
+#   - DATABASE_URL points at Neon's POOLED endpoint (hostname with the
+#     -pooler suffix). PgBouncer runs in transaction mode there, which does
+#     not support named prepared statements — upstream exposes
+#     DATABASE_PREPARED_STATEMENTS=false for exactly this case
+#     (packages/db/src/client.ts: databaseClientOptionsFromEnv).
+#   - DATABASE_MIGRATION_URL points at Neon's DIRECT (non-pooled) endpoint.
+#     Upstream runs boot migrations through it when set
+#     (server/src/config.ts), keeping migrations on a full Postgres
+#     connection. Same Neon database, same branch — two endpoints.
+#   - Neon requires TLS; append ?sslmode=require to both strings.
+#
+# The connection strings are NEVER committed: they are entered once in the
+# Render dashboard when the Blueprint is applied (sync: false), sourced from
+# the Neon console. AI provider keys are added later at runtime through
+# Settings -> AI Providers -> API Key Vault (no redeploy). The pasted
+# Cloudflare token must NOT be used here or anywhere.
+#
+# Costs: the Blueprint defaults to Render's FREE web plan so nothing is
 # purchased without explicit authorization. Honest limitations:
 #   - The free web plan (0.1 CPU / 512 MB) is below what the embedded runtime
 #     uses under load (upstream sets NODE_OPTIONS=--max-old-space-size=4096);
 #     expect the first real workload to need plan "0.5c-512mb" or "1c-2g".
 #   - Free web services cannot attach persistent disks. Without a disk,
 #     /paperclip (instance config, onboard state, plugin file-backed stores)
-#     is EPHEMERAL: it resets on redeploy and restart. For persistence,
-#     upgrade the plan and uncomment the disk block below.
-#   - Free PostgreSQL is 256 MB / 1 GB storage: fine for verification, small
-#     for production data.
-#
-# Secrets: this file contains NO credentials. The database credentials are
-# injected by Render via fromDatabase. The Cloudflare token mentioned in chat
-# must NOT be used here. AI provider keys are added LATER at runtime through
-# Settings -> AI Providers -> API Key Vault (no redeploy needed).
+#     is EPHEMERAL on redeploy/restart; the durable database state lives in
+#     Neon and survives. For full persistence, upgrade the plan and uncomment
+#     the disk block below.
+#   - Neon's free compute auto-suspends after inactivity; the first request
+#     after a suspension pays a cold-start latency while Neon resumes.
 
 services:
   - type: web
@@ -38,12 +53,23 @@ services:
     #   mountPath: /paperclip
     #   sizeGB: 5
     envVars:
+      # Neon POOLED endpoint, e.g.
+      # postgresql://USER:PASSWORD@ep-NAME-pooler.REGION.aws.neon.tech/neondb?sslmode=require
+      # Entered once at Blueprint creation (sync: false) — never in this file.
       - key: DATABASE_URL
-        fromDatabase:
-          name: paperclip-db
-          property: connectionString
-      # Direct connection (not connectionPoolString): this service is the only
-      # client and migrations must not traverse transaction-mode pooling.
+        sync: false
+      # Neon DIRECT (non-pooled) endpoint for boot migrations — same database
+      # and branch, hostname WITHOUT the -pooler suffix, ?sslmode=require.
+      - key: DATABASE_MIGRATION_URL
+        sync: false
+      # Neon's pooler runs PgBouncer in transaction mode: named prepared
+      # statements must be disabled on the pooled application connection.
+      - key: DATABASE_PREPARED_STATEMENTS
+        value: "false"
+      # Keep the client pool modest: free Neon compute allows a limited
+      # connection budget, and this single service is the only client.
+      - key: DATABASE_POOL_MAX
+        value: "10"
       - key: PAPERCLIP_DEPLOYMENT_MODE
         value: authenticated
       - key: PAPERCLIP_DEPLOYMENT_EXPOSURE
@@ -53,21 +79,20 @@ services:
       # appends a suffix, set the real URL after the first deploy.
       - key: PAPERCLIP_PUBLIC_URL
         value: https://paperclip-ai-workforce.onrender.com
-      # Staging: apply migrations at boot. Upstream migration safety gates
-      # remain active: additive drizzle semantics, refuse-to-start on stale
-      # schema, no destructive operations (docs/deploy/database.md). For any
-      # real production environment, remove this and run migrations through a
-      # reviewed release step instead.
+      # Staging: apply migrations at boot, through DATABASE_MIGRATION_URL.
+      # Upstream migration safety gates remain active: additive drizzle
+      # semantics, refuse-to-start on stale schema, no destructive operations
+      # (docs/deploy/database.md). For any real production environment,
+      # remove this and run migrations through a reviewed release step.
       - key: PAPERCLIP_MIGRATION_AUTO_APPLY
         value: "true"
       # AI providers are configured LATER at runtime through the API Key
       # Vault. Deliberately NOT set here: GROQ_API_KEY, GEMINI_API_KEY,
       # OPENROUTER_API_KEY, and every paid provider key. The application
-      # boots cleanly with zero provider credentials (Phase D verification).
+      # boots cleanly with zero provider credentials (live-verified: fresh
+      # database applies all 509 migrations, plugin loads, Vault empty,
+      # honest not-configured states, zero provider requests).
 
-databases:
-  - name: paperclip-db
-    databaseName: paperclip
-    user: paperclip
-    plan: free # upgrade when authorized; free = 0.1 CPU / 256 MB / 1 GB
-    postgresMajorVersion: "16"
+# No `databases:` section: PostgreSQL comes from Neon (operator-authorized),
+# not from Render's managed database. This replaces the dev-only embedded
+# instance — it is not a second database.
