@@ -46,9 +46,31 @@ These are policy decisions, not configuration options:
 | `AWP_CLASSIFICATION_DEFAULT_TIER` | One of `public`, `internal`, `confidential`, `restricted`. Defaults to `restricted`. |
 | `AWP_WORKER_HOSTING` | `undecided` (default) / `self-hosted` / `home-server` / `free-tier-cloud` / `managed`. Stays `undecided` until the Phase 10 hosting decision. |
 | `AWP_BUDGET_ON_FREE_EXHAUSTION` | `queue` (default) / `fail`. There is no paid-escalation value by design. |
+| `AWP_PROVIDER_STATE_PATH` | File path of the audited runtime provider-activation store. Default: `~/.paperclip/awp/provider-state.json`. |
+| `AWP_PAID_AUTHORIZATION_STORE_PATH` | File path of the paid-authorization store. Default: `~/.paperclip/awp/paid-authorizations.json`. |
+| `AWP_PAID_AUTH_SIGNING_SECRET` | Instance secret for signing paid authorizations. Allowlisted but **never mapped into configuration** — read directly by the authorization CLI/authorizer only; without it, paid execution is unavailable (fail closed). |
 
 Any other `AWP_*` variable in the environment throws an `UnknownEnvVarError`
 listing the allowlist, so typos never pass silently.
+
+Provider credentials (`GROQ_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`,
+`CEREBRAS_API_KEY`, `SAMBANOVA_API_KEY`, `MISTRAL_API_KEY`) are **not**
+`AWP_*` variables and never part of this configuration: they are instance
+secrets resolved per call — see `docs/PROVIDERS.md`.
+
+### Model overrides
+
+The `models` section pins or corrects model facts without a code change
+(applied over verified snapshots and discovery; unknown models get
+conservative entries with capabilities defaulting to unsupported):
+
+```json
+{
+  "models": {
+    "groq": [{ "modelId": "openai/gpt-oss-120b", "contextWindow": 131072 }]
+  }
+}
+```
 
 ## Configuration file format
 

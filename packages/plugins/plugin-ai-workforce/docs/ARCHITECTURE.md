@@ -85,3 +85,58 @@ src/
 
 Everything in Phase 2 is pure library code + a worker shell: no routes, no
 tables, no tools, no UI — nothing that could conflict with upstream merges.
+
+## Phase 3 additions: the provider hub
+
+Phase 3 (multi-provider AI hub) grew the plugin along the same rules — no
+upstream file was modified, and the host integration uses the sanctioned
+bridge mechanisms only:
+
+- **UI**: the Provider Hub is a plugin `page` slot
+  (`routePath /ai-workforce/providers`) rendered from `dist/ui`; it reads data
+  via `usePluginData("providers")` and triggers backend logic via
+  `usePluginAction(...)` — both proxied by the host to the worker's
+  `ctx.data` / `ctx.actions` registrations.
+- **Outbound HTTP**: all provider calls go through `ctx.http.fetch` under the
+  manifest's `http.outbound` capability (host-enforced, traced).
+- **Paid authorization**: automatic paid routing remains unrepresentable in
+  configuration (Phase 2 invariant, unchanged); paid EXECUTION requires an
+  explicit, HMAC-signed, bounded, revocable authorization record created by
+  an operator CLI — a fail-closed mechanism that lives entirely in the
+  plugin (see `docs/PROVIDERS.md`).
+- **Provider facts**: every endpoint, quota scope, data-use term and model
+  snapshot in `src/providers/definitions.ts` carries its verification date
+  (2026-11-29) and official source URLs.
+
+### Module inventory (Phase 3 additions)
+
+```
+src/
+  providers/
+    types.ts             unified adapter contract (generation/streaming/tools/
+                         structured output/discovery/usage/health)
+    errors.ts            ProviderError categories (retry/health semantics)
+    http.ts              injectable-fetch client: timeouts, bounded retries,
+                         Retry-After, SSE iteration (raw + buffered paths)
+    health.ts            per-provider circuit breakers + rate-limit cooldowns
+    definitions.ts       verified facts for all 7 providers (2026-11-29)
+    registry.ts          model registry: snapshots + discovery + overrides,
+                         conservative free-tier classification
+    registry-errors.ts   ModelNotFound / CapabilityNotSupported
+    credentials.ts       per-call credential resolution (masked, rotation-safe)
+    eligibility.ts       six-concept routing state machine + paid guard
+    adapters/            openai-compatible base + groq/gemini/openrouter/
+                         cerebras/sambanova/mistral/ollama + testing helper
+    hub/
+      state.ts           audited activation store (file/memory)
+      service.ts         ProviderHubService (snapshot/actions/guarded generate)
+  paid-authorization/     signed authorization records, store, authorizer, CLI
+  ui/index.tsx           ProviderHubPage (page slot component)
+  worker.ts              ctx.data/ctx.actions wiring
+```
+
+The unified provider interface is new platform surface, not a duplicate: the
+Phase 3 investigation confirmed upstream's AI connections model gateway/local
+coding-tool connections, not API-provider LLM calls, so the plugin defines
+this service surface itself (the extension-point map's "AI providers" row).
+
