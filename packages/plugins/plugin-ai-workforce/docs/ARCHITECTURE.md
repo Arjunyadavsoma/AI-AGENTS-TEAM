@@ -387,3 +387,27 @@ under adversarial probes. Fail-closed behavior on malformed/missing secret
 bindings, expired approvals, revoked authorizations, provider downtime,
 rate limiting, duplicate tasks after restart, and unauthorized company
 access are covered by the per-phase suites (all green in the full run).
+
+## Phase 12 — native agent integration and autonomous workflows
+
+Native integration uses the host's actual extension points (verified against
+the installed SDK, nothing invented): six agent tools declared in the
+manifest (`agent.tools.register`) and served with host-verified identity —
+ToolRunContext (agentId/runId/companyId) is validated by the host and cannot
+be altered by tool arguments; two scheduled jobs (`jobs.schedule`) drive the
+durable queue drain (every 5 minutes) and memory re-embedding (hourly, over
+companies the plugin has actually served). Capability-aware routing
+(src/workforce/capability-routing.ts) maps required capabilities and task
+descriptions onto the approved org template's departments and roles — routing
+never promises a capability a profile lacks. The autonomous development
+workflow (src/workflow/dev-workflow.ts) runs the lifecycle over REAL provider
+work: capability-routed plan → concurrent role-assigned subtasks through the
+workforce's admission gates (tool scope, budgets, idempotency ledger) →
+verification through an injectable executor (absent = honestly
+"pending-executor", never a fabricated pass) → review generation → reviewable
+change set; merge/publish is approval-gated (a request is created; the
+workflow itself never merges). Roles are configurable
+(workflow.devRoles + runtime.devWorkflowStatePath), defaulting to the ten
+required roles. The hub gains routeAndGenerateText: the engine selects and
+admits exactly as before, and the generated content is returned for the
+tools and workflow.

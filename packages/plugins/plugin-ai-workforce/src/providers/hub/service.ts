@@ -472,6 +472,72 @@ export class ProviderHubService {
     );
   }
 
+  /**
+   * Phase 12: the routing engine selects and executes, and the generated
+   * CONTENT is returned — the native agent tools and the dev workflow need
+   * the actual model output, not just the routing metadata. Same free-tier
+   * rules, same admission path, same fail-closed behavior as
+   * routeAndGenerate; failures surface as ok:false with the exact reason.
+   */
+  async routeAndGenerateText(input: {
+    request: RoutingRequest;
+    allowedProviders?: string[];
+    strategy?: RoutingStrategyId;
+    signal?: AbortSignal;
+  }): Promise<{ ok: boolean; content: string | null; providerId: string | null; modelId: string | null; detail?: string; latencyMs: number }> {
+    // route()'s contract returns RouteOutcome; the generated content rides
+    // through this closure (route is single-flight per call).
+    let captured: { ok: boolean; content: string | null; providerId: string; modelId: string; latencyMs: number } | null = null;
+    try {
+      const outcome = await this.engine.route(
+        {
+          request: input.request,
+          allowedProviders: input.allowedProviders,
+          strategy: input.strategy,
+          signal: input.signal,
+          onFreeExhaustion: this.config.budget.onFreeExhaustion,
+        },
+        this.engineAccessors(),
+        async (candidate) => {
+          const started = Date.now();
+          const result = await this.generate({
+            providerId: candidate.providerId,
+            explicitProvider: true, // the engine made the explicit selection
+            credentialId: candidate.credentialId ?? undefined,
+            request: { ...input.request, model: candidate.modelId } as GenerationRequest,
+            signal: input.signal,
+          });
+          captured = {
+            ok: true,
+            content: result.content,
+            providerId: candidate.providerId,
+            modelId: candidate.modelId,
+            latencyMs: Date.now() - started,
+          };
+          return { latencyMs: captured.latencyMs };
+        },
+      );
+      if (captured) return captured;
+      return {
+        ok: false,
+        content: null,
+        providerId: outcome.candidate?.providerId ?? null,
+        modelId: outcome.candidate?.modelId ?? null,
+        detail: "no generation executed (no viable candidate)",
+        latencyMs: outcome.latencyMs,
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        content: null,
+        providerId: null,
+        modelId: null,
+        detail: error instanceof Error ? error.message : String(error),
+        latencyMs: 0,
+      };
+    }
+  }
+
   /** Dry-run: the ordered candidate list a route() would try, without executing. */
   async previewRouting(input: {
     request: RoutingRequest;

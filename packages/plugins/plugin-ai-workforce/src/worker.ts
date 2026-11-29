@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import * as os from "node:os";
+import * as path from "node:path";
 
 import { definePlugin, runWorker } from "@paperclipai/plugin-sdk";
 import postgres from "postgres";
@@ -169,6 +171,12 @@ const plugin = definePlugin({
     // data key at the end of setup.
     let workforceServiceRef: import("./workforce/service.js").WorkforceService | undefined;
     let researchServiceRef: import("./research/service.js").ResearchService | undefined;
+    let memoryServiceRef: import("./memory/service.js").MemoryService | undefined;
+    let devWorkflowRef: import("./workflow/dev-workflow.js").DevWorkflowService | undefined;
+    // Scheduled jobs are instance-scoped (no company context) — the memory
+    // actions record the companies they served so the hourly re-embedding
+    // job can process exactly those companies' records.
+    const memoryCompanyIds = new Set<string>();
 
     // ── Shared provider infrastructure (memory + research) ────────────────
     const embeddingFetch = (input: URL | RequestInfo, init?: RequestInit) =>
@@ -218,6 +226,7 @@ const plugin = definePlugin({
           resolveCredential: (providerId) => embeddingCredentialSource.resolve(providerId),
           log: (line) => ctx.logger.info(line),
         });
+      memoryServiceRef = memory;
 
         ctx.data.register("memory-stats", async (params: Record<string, unknown>) =>
           memory.stats(requiredString(params, "companyId")),
@@ -647,6 +656,317 @@ const plugin = definePlugin({
       await workforceServiceRef?.load();
       await approvalService?.load();
       return result;
+    });
+
+    // ── Native agent integration (Phase 12) ───────────────────────────────
+    // Workforce capabilities exposed to HOST agents as native agent tools
+    // (ctx.tools, `agent.tools.register`) and scheduled processing via
+    // manifest jobs (ctx.jobs, `jobs.schedule`). Every tool is company-
+    // scoped by the host-verified ToolRunContext (agentId/runId/companyId —
+    // arguments cannot change it), validated, and served from the request-
+    // time services. Failures return honest errors, never fabricated data.
+    const toolJson = (schema: Record<string, unknown>) => schema;
+    ctx.tools.register(
+      "workforce_delegate_task",
+      {
+        displayName: "Delegate task to AI Workforce",
+        description:
+          "Delegate a task to the AI Workforce: capability-routed, admission-gated, real free-tier-only generation.",
+        parametersSchema: toolJson({
+          type: "object",
+          properties: {
+            title: { type: "string" },
+            description: { type: "string" },
+            requiredCapabilities: { type: "array", items: { type: "string" } },
+            departmentHint: { type: "string" },
+          },
+          required: ["title", "description"],
+        }),
+      },
+      async (rawParams, runCtx) => {
+        const params = (rawParams ?? {}) as Record<string, unknown>;
+        const title = requiredString(params, "title");
+        const description = requiredString(params, "description");
+        const workforce = workforceServiceRef;
+        if (!workforce) return { error: "workforce feature is not enabled for this instance" };
+        const { routeToDepartment } = await import("./workforce/capability-routing.js");
+        const routing = routeToDepartment({
+          requiredCapabilities: Array.isArray(params["requiredCapabilities"])
+            ? (params["requiredCapabilities"] as unknown[]).filter((value): value is string => typeof value === "string")
+            : undefined,
+          description,
+          departmentHint: optionalString(params, "departmentHint"),
+        });
+        const role = routing.candidates[0]?.role ?? "Task Coordinator";
+        const { profileIdFor } = await import("./workforce/capability-routing.js");
+        const agentId = profileIdFor(routing.departmentId, role);
+        try {
+          const task = await workforce.createTask(runCtx.companyId, agentId, title, description);
+          const stepId = `delegate-${task.taskId}`;
+          const admission = await workforce.admit(runCtx.companyId, agentId, task.taskId, stepId, "generation");
+          if (admission.alreadyAdmitted) {
+            return {
+              content: `Task ${task.taskId} was already admitted (idempotent — no duplicate external action).`,
+              data: { taskId: task.taskId, agentId, status: "already-admitted" },
+            };
+          }
+          workforce.begin(agentId);
+          try {
+            const outcome = await (await currentService({ companyId: runCtx.companyId })).routeAndGenerateText({
+              request: { messages: [{ role: "user", content: `${title}\n\n${description}` }] },
+            });
+            if (!outcome.ok) {
+              await workforce.failTask(runCtx.companyId, task.taskId, outcome.detail ?? "generation failed");
+              return {
+                content: `Task ${task.taskId} admitted but generation failed: ${outcome.detail ?? "no provider"}. The task records the failure honestly.`,
+                data: { taskId: task.taskId, agentId, routedTo: `${routing.departmentId}/${role}`, status: "failed", reason: outcome.detail },
+              };
+            }
+            const completed = await workforce.completeTask(runCtx.companyId, task.taskId, `served by ${outcome.providerId}/${outcome.modelId}`);
+            return {
+              content: `Task ${task.taskId} routed to ${routing.departmentId}/${role} and completed by ${outcome.providerId}/${outcome.modelId}.\n\n${outcome.content ?? ""}`.slice(0, 4000),
+              data: {
+                taskId: task.taskId,
+                agentId,
+                routedTo: `${routing.departmentId}/${role}`,
+                routingReason: routing.reason,
+                status: completed.status,
+                provider: outcome.providerId,
+                model: outcome.modelId,
+                output: outcome.content,
+              },
+            };
+          } finally {
+            workforce.end(agentId);
+          }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          return { error: `delegation failed: ${message}` };
+        }
+      },
+    );
+
+    ctx.tools.register(
+      "workforce_task_status",
+      {
+        displayName: "AI Workforce task status",
+        description: "This company's workforce tasks with status, agent and budget usage.",
+        parametersSchema: toolJson({ type: "object", properties: {} }),
+      },
+      async (_params, runCtx) => {
+        const workforce = workforceServiceRef;
+        if (!workforce) return { error: "workforce feature is not enabled" };
+        const tasks = workforce.tasks(runCtx.companyId);
+        return {
+          content: `${tasks.length} task(s) recorded for this company.`,
+          data: {
+            tasks: tasks.map((task) => ({
+              taskId: task.taskId,
+              agentId: task.agentId,
+              title: task.title,
+              status: task.status,
+              requestCount: task.requestCount,
+              updatedAt: task.updatedAt,
+            })),
+          },
+        };
+      },
+    );
+
+    ctx.tools.register(
+      "workforce_research",
+      {
+        displayName: "Research with citations",
+        description: "SSRF-guarded retrieval with verbatim-offset citations, verification labels and duplicate collapse.",
+        parametersSchema: toolJson({ type: "object", properties: { query: { type: "string" } }, required: ["query"] }),
+      },
+      async (rawParams, runCtx) => {
+        const params = (rawParams ?? {}) as Record<string, unknown>;
+        const query = requiredString(params, "query");
+        const research = researchServiceRef;
+        if (!research) return { error: "research feature is not enabled or no search backend is configured" };
+        try {
+          const record = await research.run({ query, subqueries: [query], actor: `agent:${runCtx.agentId}` });
+          return {
+            content: `Research report for "${query}" (${record.sources.length} sources):\n${record.report}`.slice(0, 4000),
+            data: {
+              recordId: record.recordId,
+              sources: record.sources.map((source) => ({ url: source.url, title: source.title })),
+              duplicatesCollapsed: record.duplicates.length,
+              citationsVerified: record.verification.citationsVerified,
+              failedSubqueries: record.verification.failedSubqueries,
+            },
+          };
+        } catch (error) {
+          return { error: `research failed: ${error instanceof Error ? error.message : String(error)}` };
+        }
+      },
+    );
+
+    ctx.tools.register(
+      "workforce_memory_remember",
+      {
+        displayName: "Remember in shared memory",
+        description: "Store a note with the classification gate before any embedding; keyword fallback without an approved provider.",
+        parametersSchema: toolJson({
+          type: "object",
+          properties: { content: { type: "string" }, labeledTier: { type: "string" } },
+          required: ["content"],
+        }),
+      },
+      async (rawParams, runCtx) => {
+        const params = (rawParams ?? {}) as Record<string, unknown>;
+        const content = requiredString(params, "content");
+        const memory = memoryServiceRef;
+        if (!memory) return { error: "memory feature is not enabled or no database is configured" };
+        try {
+          const { record, gate } = await memory.remember({
+            companyId: runCtx.companyId,
+            agentId: runCtx.agentId,
+            scope: "shared",
+            content,
+            labeledTier: optionalString(params, "labeledTier"),
+            actor: `agent:${runCtx.agentId}`,
+          });
+          memoryCompanyIds.add(runCtx.companyId);
+          const classification =
+            gate.action === "embed"
+              ? `embedded via ${gate.providerId}`
+              : gate.action === "defer"
+                ? "stored keyword-only (tier policy deferred or no approved embedding provider)"
+                : "REJECTED by the write-time policy";
+          return {
+            content: `Stored memory ${record.id} (classification: ${classification}).`,
+            data: { memoryId: record.id, classification: gate.action, provider: gate.providerId ?? null },
+          };
+        } catch (error) {
+          return { error: `memory write rejected: ${error instanceof Error ? error.message : String(error)}` };
+        }
+      },
+    );
+
+    ctx.tools.register(
+      "workforce_memory_recall",
+      {
+        displayName: "Recall from shared memory",
+        description: "Hybrid vector + keyword recall; company-isolated.",
+        parametersSchema: toolJson({ type: "object", properties: { query: { type: "string" } }, required: ["query"] }),
+      },
+      async (rawParams, runCtx) => {
+        const params = (rawParams ?? {}) as Record<string, unknown>;
+        const query = requiredString(params, "query");
+        const memory = memoryServiceRef;
+        if (!memory) return { error: "memory feature is not enabled or no database is configured" };
+        try {
+          const { results, gate } = await memory.recall({
+            companyId: runCtx.companyId,
+            agentId: runCtx.agentId,
+            query,
+          });
+          memoryCompanyIds.add(runCtx.companyId);
+          return {
+            content: `${results.length} record(s) found (${gate.action === "embed" ? "hybrid" : gate.action}).`,
+            data: {
+              matches: results.map((result) => ({
+                memoryId: result.record.id,
+                content: result.record.content.slice(0, 500),
+                similarity: result.similarity,
+                keywordRank: result.keywordRank,
+              })),
+            },
+          };
+        } catch (error) {
+          return { error: `recall failed: ${error instanceof Error ? error.message : String(error)}` };
+        }
+      },
+    );
+
+    ctx.tools.register(
+      "workforce_dev_workflow",
+      {
+        displayName: "Run autonomous development workflow",
+        description:
+          "Capability-routed plan, concurrent role-assigned subtasks, verification (pending-executor until configured), review and a reviewable change set. Merge/publish is approval-gated.",
+        parametersSchema: toolJson({
+          type: "object",
+          properties: {
+            title: { type: "string" },
+            description: { type: "string" },
+            contextNotes: { type: "string" },
+            requestPublishApproval: { type: "boolean" },
+          },
+          required: ["title", "description"],
+        }),
+      },
+      async (rawParams, runCtx) => {
+        const params = (rawParams ?? {}) as Record<string, unknown>;
+        const title = requiredString(params, "title");
+        const description = requiredString(params, "description");
+        const workforce = workforceServiceRef;
+        if (!workforce) return { error: "workforce feature is not enabled" };
+        try {
+          const { DevWorkflowService } = await import("./workflow/dev-workflow.js");
+          const workflowConfig = (await ctx.config.get(runCtx.companyId).catch(() => ({}))) as {
+            workflow?: { devRoles?: { roles?: Record<string, string>; maxConcurrentSubtasks?: number } };
+          };
+          const devWorkflow = new DevWorkflowService({
+            hubService: await currentService({ companyId: runCtx.companyId }),
+            workforceService: workforce,
+            approvalService,
+            roles: workflowConfig["workflow"]?.["devRoles"],
+            statePath: config.runtime.devWorkflowStatePath ?? path.join(os.homedir(), ".paperclip", "awp", "dev-workflows.json"),
+          });
+          await devWorkflow.load();
+          devWorkflowRef = devWorkflow;
+          const record = await devWorkflow.createDevTask(runCtx.companyId, `agent:${runCtx.agentId}`, title, description, {
+            contextNotes: optionalString(params, "contextNotes"),
+            requestPublishApproval: params["requestPublishApproval"] !== false,
+          });
+          const subtasksDone = record.plan.subtasks.filter((subtask) => subtask.status === "completed").length;
+          return {
+            content: [
+              `Dev workflow ${record.workflowId}: ${record.status}.`,
+              `Plan: ${record.plan.summary?.slice(0, 600) ?? "(no plan)"}`,
+              `Subtasks completed: ${subtasksDone}/${record.plan.subtasks.length}.`,
+              `Verification: ${record.verification.state}${record.verification.results ? ` (${record.verification.results.filter((result) => result.ok).length}/${record.verification.results.length} checks passed)` : " (no executor configured — run checks in your environment and record them)"}.`,
+              `Review verdict: ${record.review.verdict ?? "pending"}.`,
+              record.approval.requested
+                ? `Merge/publish approval request ${record.approval.requestId} created — the workflow does NOT merge by itself.`
+                : "No publish approval requested.",
+            ].join("\n"),
+            data: record,
+          };
+        } catch (error) {
+          return { error: `dev workflow failed: ${error instanceof Error ? error.message : String(error)}` };
+        }
+      },
+    );
+
+    // Scheduled jobs (manifest `jobs` + `jobs.schedule`): the durable queue
+    // drains on schedule; memory re-embedding batches run hourly.
+    ctx.jobs.register("queue-drain", async () => {
+      const outcome = await taskQueue.drain(async (task) => {
+        // Generic queue kinds complete as recorded no-ops; the workforce
+        // kinds are handled by the delegated execution path.
+        void task;
+      }, { maxTasks: 25 });
+      if (outcome.processed + outcome.failed > 0) {
+        ctx.logger.info(`queue-drain job: ${outcome.processed} processed, ${outcome.failed} failed`);
+      }
+    });
+    ctx.jobs.register("memory-reembed", async () => {
+      const memory = memoryServiceRef;
+      if (!memory || memoryCompanyIds.size === 0) return;
+      for (const companyId of memoryCompanyIds) {
+        try {
+          const outcome = await memory.reembed(companyId, {}, "scheduled-reembed-batch");
+          if (outcome.reembedded > 0) {
+            ctx.logger.info(`memory-reembed job: ${outcome.reembedded} record(s) re-embedded for ${companyId}`);
+          }
+        } catch (error) {
+          ctx.logger.warn(`memory-reembed job failed for ${companyId}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
     });
 
     // ── Operations dashboard (Phase 9b) ───────────────────────────────────

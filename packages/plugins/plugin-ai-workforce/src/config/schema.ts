@@ -378,6 +378,8 @@ export const runtimeSchema = z.strictObject({
   approvalStorePath: z.string().min(1).optional(),
   /** File path of the durable task queue log. Default: ~/.paperclip/awp/task-queue.jsonl */
   taskQueuePath: z.string().min(1).optional(),
+  /** File path of the autonomous dev-workflow state. Default: ~/.paperclip/awp/dev-workflows.json */
+  devWorkflowStatePath: z.string().min(1).optional(),
 });
 export type RuntimeConfig = z.infer<typeof runtimeSchema>;
 

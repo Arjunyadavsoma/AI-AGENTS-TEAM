@@ -249,3 +249,14 @@ an archive of every durable state file to ~/.paperclip/awp/backups/;
 backup-restore writes it back after preserving the current state as a
 pre-restore safety copy (restore is reversible; cross-plugin archives are
 rejected).
+
+## Phase 12 — native integration and workflow configuration
+
+workflow.devRoles (plugin config): per-role department overrides for the ten
+default dev-workflow roles + maxConcurrentSubtasks (default 3). The
+verification stage needs an executor injected by the host agent environment;
+without one workflows report verification-pending. Scheduled jobs
+(queue-drain */5, memory-reembed hourly) require the jobs.schedule
+capability. Deploy: packages/plugins/plugin-ai-workforce/deploy/ (env
+template + staging/rollback guide; the host root Dockerfile and docs/deploy/
+cover the host stack).
