@@ -265,3 +265,30 @@ duplicate detection by normalized URL (scheme/tracking/fragment
 equivalence) and content hash; every claim in the consolidated report
 carries a source citation; sources carry URLs and retrieval timestamps;
 records persist append-only with owner-only permissions.
+
+## Phase 7 — workforce and parallel execution
+
+The approved organization template instantiates per company ON DEMAND: six
+departments, twenty-four roles. Every agent profile carries explicit
+responsibilities, tools, permissions, budgets, memory access and task
+boundaries — nothing is unrestricted. Admission gates guard every external
+action, and a durable admission ledger makes actions idempotent across
+restarts.
+
+```
+src/workforce/
+  types.ts       agent profiles, tasks, admission records, approval gates
+  template.ts    the 6-department / 24-role org template + role blueprints
+  service.ts     instantiation, admission gates, durable ledger, lifecycle
+```
+
+Guarantees (test-enforced): per-agent concurrency caps gate fan-out;
+per-task budget ceilings block external actions past the cap; per-credential
+and per-pool concurrency flow through the Phase 4 routing engine; sensitive
+action classes (external communication, public publishing, production
+deployment, destructive operations, financial commitments, paid API usage,
+production data changes) are blocked fail-closed with an explicit
+approval-required error until the Phase 8 approval center; and the admission
+ledger refuses duplicate external actions after a restart — the
+restart-chaos test reconstructs the service over the same state file and
+verifies the replay is refused.

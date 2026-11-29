@@ -195,3 +195,17 @@ Fail-closed with clear guidance when neither is configured. Settings:
 `runtime.researchRecordPath` (default ~/.paperclip/awp/research-records.jsonl)
 persists records append-only. Worker actions: research-run (query +
 optional subqueries), research-list; research-stats data key.
+
+## Phase 7 — workforce
+
+`features.workforce` ships enabled (Phase 7). The org template (6
+departments, 24 roles) instantiates per company on demand via the
+workforce-instantiate action; profiles carry explicit tools, budgets
+(request ceilings), memory access and task boundaries. Worker actions:
+workforce-instantiate, workforce-profiles, workforce-create-task,
+workforce-execute-task (admission-gated free-tier generation with an
+idempotent step key — replays never duplicate the external action) and
+workforce-status, plus the workforce-stats data key.
+`runtime.workforceStatePath` (default ~/.paperclip/awp/workforce-state.json)
+persists profiles, tasks and the durable admission ledger (atomic writes,
+owner-only permissions).

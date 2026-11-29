@@ -90,14 +90,15 @@ export const featuresSchema = z.strictObject({
   memory: z.boolean().default(true),
   /** Phase 6 activates the research infrastructure (free backends only). */
   research: z.boolean().default(true),
-  workforce: z.boolean().default(false),
+  /** Phase 7 activates the workforce (admission gates enforce caps and approval requirements). */
+  workforce: z.boolean().default(true),
   approvals: z.boolean().default(false),
   observability: z.boolean().default(false),
 });
 export type FeatureFlags = z.infer<typeof featuresSchema>;
 
 export function defaultFeatures(): FeatureFlags {
-  return { memory: true, research: true, workforce: false, approvals: false, observability: false };
+  return { memory: true, research: true, workforce: true, approvals: false, observability: false };
 }
 
 // ─── Research infrastructure (Phase 6) ─────────────────────────────────────
@@ -370,6 +371,8 @@ export const runtimeSchema = z.strictObject({
   routingLogPath: z.string().min(1).optional(),
   /** File path of the research-records journal. Default: ~/.paperclip/awp/research-records.jsonl */
   researchRecordPath: z.string().min(1).optional(),
+  /** File path of the workforce state (profiles, tasks, admission ledger). Default: ~/.paperclip/awp/workforce-state.json */
+  workforceStatePath: z.string().min(1).optional(),
 });
 export type RuntimeConfig = z.infer<typeof runtimeSchema>;
 

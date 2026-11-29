@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { definePlugin, runWorker } from "@paperclipai/plugin-sdk";
 import postgres from "postgres";
 
@@ -297,6 +299,99 @@ const plugin = definePlugin({
       ctx.logger.info(
         `research: ready (backends: ${researchService.configuredBackends().map((backend) => backend.backendId).join(", ") || "none configured — set JINA_API_KEY or research.searxngUrl"})`,
       );
+    }
+
+    // ── Workforce and parallel execution (Phase 7) ───────────────────────
+    if (config.features.workforce) {
+      const { WorkforceService } = await import("./workforce/service.js");
+      const { defaultWorkforceStatePath } = await import("./workforce/service.js");
+      const workforce = new WorkforceService({
+        statePath: config.runtime.workforceStatePath ?? defaultWorkforceStatePath(),
+        log: (line) => ctx.logger.info(line),
+      });
+      await workforce.load();
+
+      ctx.data.register("workforce-stats", async (params: Record<string, unknown>) => {
+        const companyId = requiredString(params, "companyId");
+        return {
+          template: workforce.template().summary,
+          profiles: workforce.profiles(companyId).length,
+          tasks: workforce.tasks(companyId).length,
+          admissions: workforce.admissionCount(),
+        };
+      });
+
+      ctx.actions.register("workforce-instantiate", async (params: Record<string, unknown>) => {
+        const result = await workforce.instantiate(requiredString(params, "companyId"));
+        return { profiles: result.profiles.length, departments: result.departments, roles: result.roles };
+      });
+
+      ctx.actions.register("workforce-profiles", async (params: Record<string, unknown>) => {
+        const companyId = requiredString(params, "companyId");
+        return {
+          profiles: workforce.profiles(companyId).map((profile) => ({
+            agentId: profile.agentId,
+            department: profile.departmentId,
+            role: profile.role,
+            tools: profile.tools,
+            budget: profile.budget,
+            maxConcurrency: profile.maxConcurrency,
+            taskBoundaries: profile.taskBoundaries,
+          })),
+        };
+      });
+
+      ctx.actions.register("workforce-create-task", async (params: Record<string, unknown>) => {
+        const task = await workforce.createTask(
+          requiredString(params, "companyId"),
+          requiredString(params, "agentId"),
+          requiredString(params, "title"),
+          optionalString(params, "description") ?? "",
+        );
+        return { taskId: task.taskId, status: task.status };
+      });
+
+      ctx.actions.register("workforce-execute-task", async (params: Record<string, unknown>) => {
+        const companyId = requiredString(params, "companyId");
+        const taskId = requiredString(params, "taskId");
+        const prompt = requiredString(params, "prompt");
+        const task = workforce.tasks(companyId).find((entry) => entry.taskId === taskId);
+        if (!task) throw new Error(`Unknown task "${taskId}"`);
+        // Deterministic step key: re-executing the same prompt is idempotent
+        // (the durable admission ledger blocks duplicates across restarts).
+        const stepId = `generate-${createHash("sha256").update(prompt).digest("hex").slice(0, 16)}`;
+        const admission = await workforce.admit(companyId, task.agentId, taskId, stepId, "generation");
+        if (admission.alreadyAdmitted) {
+          return { taskId, status: "already-admitted", note: "idempotent: this step already ran (no duplicate external action)" };
+        }
+        workforce.begin(task.agentId);
+        try {
+          const outcome = await service.routeAndGenerate({
+            request: { messages: [{ role: "user", content: prompt }] },
+          });
+          const completed = await workforce.completeTask(companyId, taskId, `served by ${outcome.candidate.providerId}/${outcome.candidate.modelId}`);
+          return { taskId, status: completed.status, provider: outcome.candidate.providerId, model: outcome.candidate.modelId };
+        } catch (error) {
+          await workforce.failTask(companyId, taskId, error instanceof Error ? error.message : String(error));
+          throw error;
+        } finally {
+          workforce.end(task.agentId);
+        }
+      });
+
+      ctx.actions.register("workforce-status", async (params: Record<string, unknown>) => {
+        const companyId = requiredString(params, "companyId");
+        return {
+          tasks: workforce.tasks(companyId).map((task) => ({
+            taskId: task.taskId,
+            agentId: task.agentId,
+            title: task.title,
+            status: task.status,
+            requestCount: task.requestCount,
+          })),
+        };
+      });
+      ctx.logger.info(`workforce: ready (template: ${workforce.template().summary.departments} departments, ${workforce.template().summary.roles} roles, instantiated per company on demand)`);
     }
 
     ctx.logger.info(`${PLUGIN_NAME} plugin setup complete (phase 4 credentials + routing)`);
