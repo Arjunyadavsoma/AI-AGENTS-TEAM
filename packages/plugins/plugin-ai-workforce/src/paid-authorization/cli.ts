@@ -1,7 +1,6 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Readable } from "node:stream";
 
 import { PaidAuthorizer } from "./authorizer.js";
 import { FileAuthorizationStore, defaultPaidAuthorizationStorePath } from "./store.js";
@@ -73,17 +72,30 @@ async function readSecretFromStdin(): Promise<string | undefined> {
   if (stream.isTTY) return undefined;
   const firstLine = await new Promise<string>((resolve, reject) => {
     let data = "";
-    const readable = Readable.wrap(stream);
-    readable.on("data", (chunk: Buffer | string) => {
+    const onData = (chunk: Buffer | string) => {
       data += chunk.toString();
       const newline = data.indexOf("\n");
       if (newline >= 0) {
-        readable.destroy();
+        cleanup();
         resolve(data.slice(0, newline));
       }
-    });
-    readable.on("end", () => resolve(data));
-    readable.on("error", reject);
+    };
+    const onEnd = () => {
+      cleanup();
+      resolve(data);
+    };
+    const onError = (error: Error) => {
+      cleanup();
+      reject(error);
+    };
+    function cleanup() {
+      stream.off("data", onData);
+      stream.off("end", onEnd);
+      stream.off("error", onError);
+    }
+    stream.on("data", onData);
+    stream.on("end", onEnd);
+    stream.on("error", onError);
   });
   const trimmed = firstLine.trim();
   return trimmed === "" ? undefined : trimmed;

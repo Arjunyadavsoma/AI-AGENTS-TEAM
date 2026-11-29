@@ -225,7 +225,7 @@ describe("authorization signing", () => {
     const record = await authorizer.grant({ providerId: "cerebras", principal: "owner", purpose: "p" });
     expect(verifyAuthorizationSignature(record, SECRET)).toBe(true);
     expect(verifyAuthorizationSignature(record, "other-secret")).toBe(false);
-    const resigned = signAuthorizationRecord({ ...record, signature: "" }, SECRET);
-    expect(resigned).toBe(record.signature);
+    const { signature: _omitted, ...payload } = record;
+    expect(signAuthorizationRecord(payload, SECRET)).toBe(record.signature);
   });
 });
