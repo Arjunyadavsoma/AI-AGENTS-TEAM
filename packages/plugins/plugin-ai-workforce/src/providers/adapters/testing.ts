@@ -36,6 +36,6 @@ export function sseResponse(chunks: string[]): Response {
 export const TEST_SECRET = {
   providerId: "groq",
   reference: "env:GROQ_API_KEY",
-  maskedPreview: "gsk_…9876",
+  maskedPreview: "gsk_••••••••9876",
   secret: "gsk_test_secret_value_9876",
 };

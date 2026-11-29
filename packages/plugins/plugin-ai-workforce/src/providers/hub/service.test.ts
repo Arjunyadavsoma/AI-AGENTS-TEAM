@@ -86,7 +86,7 @@ describe("ProviderHubService.snapshot", () => {
     expect(groq.enabled).toBe(false); // disabled by default
     expect(groq.credential).toEqual({
       configured: true,
-      maskedPreview: "gsk_…1111",
+      maskedPreview: "gsk_••••••••1111",
       reference: "env:GROQ_API_KEY",
     });
     expect(groq.health.state).toBe("unknown");

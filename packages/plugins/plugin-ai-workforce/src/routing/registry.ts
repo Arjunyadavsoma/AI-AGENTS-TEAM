@@ -35,6 +35,8 @@ export interface ConfigCredentialInput {
   poolId?: string;
   secretRef: unknown;
   enabled?: boolean;
+  /** Index in the host config's credentials array — sets the binding configPath (credentials.{index}.secretRef). */
+  configIndex?: number;
 }
 
 export interface CredentialRegistryOptions {
@@ -83,6 +85,7 @@ export class CredentialRegistry {
 
   /** Local providers (auth type "none", e.g. Ollama) get a synthetic local record. */
   private registerLocalCredentials(): void {
+    const now = new Date().toISOString();
     for (const definition of PROVIDER_DEFINITIONS) {
       if (definition.auth.type !== "none") continue;
       const id = `${definition.providerId}:local`;
@@ -94,11 +97,14 @@ export class CredentialRegistry {
         poolId: `${definition.providerId}:local`,
         enabled: true,
         status: "valid",
+        createdAt: now,
+        updatedAt: now,
       });
     }
   }
 
   private registerEnvCredentials(): void {
+    const now = new Date().toISOString();
     for (const [providerId, envVar] of Object.entries(PROVIDER_CREDENTIAL_ENV_VARS)) {
       if (!envVar) continue;
       const value = this.env[envVar];
@@ -114,11 +120,14 @@ export class CredentialRegistry {
         enabled: true,
         status: "unknown",
         maskedPreview: maskSecret(value),
+        createdAt: now,
+        updatedAt: now,
       });
     }
   }
 
   private registerConfigCredentials(inputs: ConfigCredentialInput[]): void {
+    const now = new Date().toISOString();
     for (const input of inputs) {
       if (!input?.id || !input.providerId) continue;
       if (!providerDefinitionById(input.providerId)) continue;
@@ -133,8 +142,16 @@ export class CredentialRegistry {
         secretRef: input.secretRef,
         // Same pool unless the operator explicitly separates accounts/projects.
         poolId: input.poolId?.trim() || `${input.providerId}:default`,
+        // The host writes binding rows at the config-array index path; the
+        // registry must resolve with that exact path (binding_missing otherwise).
+        configPath:
+          input.configIndex !== undefined
+            ? `credentials.${input.configIndex}.secretRef`
+            : `credentials.${input.id}.secretRef`,
         enabled: input.enabled !== false,
         status: "unknown",
+        createdAt: now,
+        updatedAt: now,
       });
     }
   }
@@ -231,7 +248,7 @@ export class CredentialRegistry {
     try {
       const value = await this.secretsClient.resolve(chosen.secretRef! as SecretRefBinding, {
         companyId: this.companyId,
-        configPath: `credentials.${chosen.id}.secretRef`,
+        configPath: chosen.configPath,
       });
       if (!value || value.trim() === "") {
         throw new Error("resolved secret is empty");
@@ -258,7 +275,10 @@ export class CredentialRegistry {
 
   setEnabled(credentialId: string, enabled: boolean): CredentialRecord | undefined {
     const record = this.records.get(credentialId);
-    if (record) record.enabled = enabled;
+    if (record) {
+      record.enabled = enabled;
+      record.updatedAt = new Date().toISOString();
+    }
     return record;
   }
 
@@ -267,6 +287,7 @@ export class CredentialRegistry {
     if (!record) return;
     record.status = status;
     record.lastValidatedAt = new Date().toISOString();
+    record.updatedAt = record.lastValidatedAt;
     if (status === "valid") record.lastError = undefined;
     if (detail) record.lastError = detail;
   }

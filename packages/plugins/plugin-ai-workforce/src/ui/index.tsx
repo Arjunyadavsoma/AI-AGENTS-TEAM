@@ -1,5 +1,11 @@
 import { useState, type CSSProperties } from "react";
-import { usePluginAction, usePluginData, type PluginPageProps } from "@paperclipai/plugin-sdk/ui";
+import {
+  usePluginAction,
+  usePluginData,
+  type PluginCompanySettingsPageProps,
+  type PluginPageProps,
+} from "@paperclipai/plugin-sdk/ui";
+
 
 /**
  * Provider Hub (Phase 4): the administration page for the multi-provider AI
@@ -586,4 +592,527 @@ const linkStyle: CSSProperties = {
   border: "none",
   color: "#0969da",
   textDecoration: "underline",
+};
+
+/**
+ * API Key Vault (Phase 9) — the company settings page under
+ * Settings → AI Providers → API Key Vault.
+ *
+ * The vault EXTENDS the host's secret storage (never a competing vault):
+ * credential values are created directly in the Paperclip host vault
+ * (POST /companies/:id/secrets — AES-256-GCM at rest) and bound to this
+ * plugin as secret_ref entries in its configuration. This page never
+ * receives or stores raw values: the key exists only in the form state
+ * until submission, and everything rendered afterwards is the masked
+ * preview the backend computes server-side.
+ */
+
+const PLUGIN_ID = "paperclip.ai-workforce";
+const VAULT_PROVIDERS = [
+  "groq",
+  "gemini",
+  "openrouter",
+  "cerebras",
+  "sambanova",
+  "mistral",
+] as const;
+
+interface VaultCredentialView {
+  id: string;
+  label: string;
+  source: string;
+  poolId: string;
+  enabled: boolean;
+  status: string;
+  maskedPreview: string | null;
+  lastValidatedAt?: string;
+  lastError?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  secretId?: string;
+  configPath?: string;
+  providerId: string;
+  providerDisplayName: string;
+  quotaScopeLevel: string;
+}
+
+interface VaultView {
+  generatedAt: string;
+  credentials: VaultCredentialView[];
+  storageNote: string;
+}
+
+interface HealthReportView {
+  ok: boolean;
+  latencyMs: number;
+  checkedAt: string;
+  credentialValid: boolean | "unknown";
+  detail?: string;
+}
+
+interface ConfigCredentialEntry {
+  id: string;
+  providerId: string;
+  label?: string;
+  poolId?: string;
+  secretRef: { type: "secret_ref"; secretId: string };
+  enabled?: boolean;
+}
+
+type Feedback = { kind: "ok" | "error" | "info"; text: string } | null;
+
+export function ApiKeyVaultPage({ context }: PluginCompanySettingsPageProps) {
+  const vaultQuery = usePluginData<VaultView>("vault", {});
+  const validateCredential = usePluginAction("validate-credential");
+  const setCredentialEnabled = usePluginAction("set-credential-enabled");
+
+  const [providerId, setProviderId] = useState<string>(VAULT_PROVIDERS[0]!);
+  const [label, setLabel] = useState("");
+  const [keyValue, setKeyValue] = useState("");
+  const [poolId, setPoolId] = useState("");
+  const [description, setDescription] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<Feedback>(null);
+  const [testing, setTesting] = useState<Record<string, HealthReportView | "testing">>({});
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [deleteSecretToo, setDeleteSecretToo] = useState(true);
+
+  const companyId = context.companyId;
+  const credentials = vaultQuery.data?.credentials ?? [];
+
+  async function apiFetch(path: string, init?: RequestInit): Promise<unknown> {
+    const response = await fetch(`/api${path}`, {
+      ...init,
+      headers: { "content-type": "application/json", ...(init?.headers ?? {}) },
+    });
+    const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!response.ok) {
+      throw new Error(String(body["error"] ?? `Request failed (${response.status})`));
+    }
+    return body;
+  }
+
+  async function readConfig(): Promise<Record<string, unknown>> {
+    if (!companyId) throw new Error("No active company context.");
+    // The config endpoint returns null (or {configJson: null}) before the
+    // first save — treat both as an empty configuration.
+    const response = await apiFetch(
+      `/plugins/${PLUGIN_ID}/config?companyId=${encodeURIComponent(companyId)}`,
+    );
+    if (!response || typeof response !== "object") return {};
+    const record = response as { configJson?: Record<string, unknown> | null };
+    if (record.configJson && typeof record.configJson === "object") return record.configJson;
+    if ("configJson" in record) return {};
+    return response as Record<string, unknown>;
+  }
+
+  async function writeConfig(configJson: Record<string, unknown>): Promise<void> {
+    if (!companyId) throw new Error("No active company context.");
+    await apiFetch(`/plugins/${PLUGIN_ID}/config`, {
+      method: "POST",
+      body: JSON.stringify({ companyId, configJson }),
+    });
+  }
+
+  /**
+   * Add flow: the raw key goes ONCE, directly, to the host vault creation
+   * endpoint (never plugin storage, never browser storage, never logs) and
+   * the plugin config receives only the vault reference.
+   */
+  async function addCredential(): Promise<void> {
+    if (!companyId) {
+      setFeedback({ kind: "error", text: "No active company context." });
+      return;
+    }
+    if (keyValue.trim().length < 8) {
+      setFeedback({ kind: "error", text: "The API key looks too short to be valid." });
+      return;
+    }
+    const credentialId = label.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || `key-${Date.now()}`;
+    setBusy("add");
+    setFeedback({ kind: "info", text: "Adding credential to the vault…" });
+    try {
+      // 1. Create the secret in the host vault (encrypted at rest, AES-256-GCM).
+      const created = (await apiFetch(`/companies/${encodeURIComponent(companyId)}/secrets`, {
+        method: "POST",
+        body: JSON.stringify({
+          // Unique per attempt: a retry after a partial failure must not
+          // collide with the secret the first attempt already created.
+          name: `awp-${providerId}-${credentialId}-${Date.now().toString(36).slice(-4)}`,
+          value: keyValue,
+          description: description.trim() || undefined,
+        }),
+      })) as { id: string };
+      const secretId = created.id;
+      if (!secretId) throw new Error("The vault did not return a secret reference.");
+
+      // 2. Bind the secret reference to this plugin via its configuration.
+      const configJson = await readConfig();
+      const existing = Array.isArray(configJson["credentials"])
+        ? (configJson["credentials"] as ConfigCredentialEntry[])
+        : [];
+      const entry: ConfigCredentialEntry = {
+        id: credentialId,
+        providerId,
+        label: label.trim() || `${providerId} key`,
+        ...(poolId.trim() ? { poolId: poolId.trim() } : {}),
+        secretRef: { type: "secret_ref", secretId },
+        enabled: true,
+      };
+      await writeConfig({ ...configJson, credentials: [...existing, entry] });
+
+      // 3. Clear the raw key from the form immediately.
+      setKeyValue("");
+      setLabel("");
+      setPoolId("");
+      setDescription("");
+      setFeedback({
+        kind: "ok",
+        text: `Credential "${entry.label}" added to the vault. The raw key is no longer retrievable — run Test Connection to verify it.`,
+      });
+      await vaultQuery.refresh?.();
+    } catch (error) {
+      setFeedback({ kind: "error", text: `Add failed: ${error instanceof Error ? error.message : String(error)}` });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function testCredential(credential: VaultCredentialView): Promise<void> {
+    setTesting((current) => ({ ...current, [credential.id]: "testing" }));
+    try {
+      const result = (await validateCredential({ credentialId: credential.id })) as {
+        report: HealthReportView;
+      };
+      setTesting((current) => ({ ...current, [credential.id]: result.report }));
+    } catch (error) {
+      setTesting((current) => ({
+        ...current,
+        [credential.id]: {
+          ok: false,
+          latencyMs: 0,
+          checkedAt: new Date().toISOString(),
+          credentialValid: "unknown",
+          detail: error instanceof Error ? error.message : String(error),
+        },
+      }));
+    }
+    await vaultQuery.refresh?.();
+  }
+
+  /**
+   * Delete flow: unbinding removes the vault binding row immediately — the
+   * running worker's next resolution fails closed (binding_missing), so the
+   * credential stops being usable without waiting for a restart. When the
+   * operator also deletes the secret, the encrypted material is removed from
+   * the vault entirely.
+   */
+  async function deleteCredential(credential: VaultCredentialView, alsoDeleteSecret: boolean): Promise<void> {
+    if (!companyId) return;
+    setBusy(`delete:${credential.id}`);
+    setFeedback({ kind: "info", text: `Deleting "${credential.label}"…` });
+    try {
+      const configJson = await readConfig();
+      const existing = Array.isArray(configJson["credentials"])
+        ? (configJson["credentials"] as ConfigCredentialEntry[])
+        : [];
+      const kept = existing.filter(
+        (entry) => !(entry.providerId === credential.providerId && entry.id === credential.id.split(":").slice(1).join(":")),
+      );
+      await writeConfig({ ...configJson, credentials: kept });
+      if (alsoDeleteSecret && credential.secretId) {
+        await apiFetch(`/secrets/${encodeURIComponent(credential.secretId)}`, { method: "DELETE" }).catch(() => undefined);
+      }
+      setFeedback({
+        kind: "ok",
+        text: `Credential "${credential.label}" deleted.${alsoDeleteSecret ? " The encrypted secret was removed from the vault." : " The vault secret itself was kept (only the binding was removed)."}`,
+      });
+      setConfirmDelete(null);
+      await vaultQuery.refresh?.();
+    } catch (error) {
+      setFeedback({ kind: "error", text: `Delete failed: ${error instanceof Error ? error.message : String(error)}` });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function toggleEnabled(credential: VaultCredentialView): Promise<void> {
+    setBusy(`toggle:${credential.id}`);
+    try {
+      await setCredentialEnabled({ credentialId: credential.id, enabled: !credential.enabled });
+      await vaultQuery.refresh?.();
+    } catch (error) {
+      setFeedback({ kind: "error", text: `Toggle failed: ${error instanceof Error ? error.message : String(error)}` });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  function testResultText(report: HealthReportView | "testing" | undefined): string {
+    if (report === "testing") return "Testing…";
+    if (!report) return "";
+    if (report.ok) return `Connection successful (${report.latencyMs} ms)`;
+    const detail = (report.detail ?? "").toLowerCase();
+    if (detail.includes("401") || detail.includes("invalid api key") || detail.includes("unauthorized")) return "Authentication failed — invalid key";
+    if (detail.includes("403")) return "Invalid or revoked key (forbidden)";
+    if (detail.includes("429") || detail.includes("rate")) return "Rate limit reached";
+    if (detail.includes("timeout")) return "Network timeout";
+    if (detail.includes("5")) return "Provider unavailable";
+    return `Failed: ${report.detail ?? "unknown error"}`;
+  }
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16, fontFamily: "inherit" }}>
+      <header style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "baseline", justifyContent: "space-between" }}>
+        <h2 style={{ margin: 0, fontSize: 20 }}>API Key Vault — AI Providers</h2>
+        <button onClick={() => void vaultQuery.refresh?.()} disabled={vaultQuery.loading} style={buttonStyle}>
+          {vaultQuery.loading ? "Loading…" : "Refresh"}
+        </button>
+      </header>
+
+      <p style={{ margin: 0, color: "#57606a", fontSize: 13 }}>
+        {vaultQuery.data?.storageNote ??
+          "Credential values live only in the Paperclip host vault (AES-256-GCM encrypted at rest); this page stores references and masked previews only."}
+      </p>
+
+      {feedback ? (
+        <div role="status" style={{ ...panelStyle, borderColor: feedback.kind === "error" ? "#cf222e" : feedback.kind === "ok" ? "#1a7f37" : "#d0d7de" }}>
+          {feedback.text}
+        </div>
+      ) : null}
+
+      <section style={cardStyle}>
+        <h3 style={{ margin: 0, fontSize: 15 }}>Add API key</h3>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginTop: 10 }}>
+          <label style={vaultLabelStyle}>
+            Provider
+            <select value={providerId} onChange={(event) => setProviderId(event.target.value)} style={vaultInputStyle}>
+              {VAULT_PROVIDERS.map((id) => (
+                <option key={id} value={id}>
+                  {id.charAt(0).toUpperCase() + id.slice(1)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label style={vaultLabelStyle}>
+            Credential name
+            <input
+              value={label}
+              onChange={(event) => setLabel(event.target.value)}
+              placeholder="work-account"
+              style={vaultInputStyle}
+            />
+          </label>
+          <label style={{ ...vaultLabelStyle, minWidth: 260 }}>
+            API key
+            <input
+              type="password"
+              value={keyValue}
+              onChange={(event) => setKeyValue(event.target.value)}
+              placeholder="paste the key — it is never stored in the browser"
+              style={vaultInputStyle}
+              autoComplete="off"
+            />
+          </label>
+          <label style={vaultLabelStyle}>
+            Account / pool (optional)
+            <input
+              value={poolId}
+              onChange={(event) => setPoolId(event.target.value)}
+              placeholder="e.g. groq:org-work (same pool = shared quota)"
+              style={vaultInputStyle}
+            />
+          </label>
+          <label style={{ ...vaultLabelStyle, flex: 1, minWidth: 200 }}>
+            Description (optional)
+            <input
+              value={description}
+              onChange={(event) => setDescription(event.target.value)}
+              placeholder="for the research team"
+              style={vaultInputStyle}
+            />
+          </label>
+        </div>
+        <div style={{ marginTop: 10, display: "flex", gap: 8, alignItems: "center" }}>
+          <button onClick={() => void addCredential()} disabled={busy !== null || !companyId} style={vaultPrimaryButtonStyle}>
+            {busy === "add" ? "Adding…" : "Add to vault"}
+          </button>
+          <span style={{ color: "#57606a", fontSize: 12 }}>
+            The key is submitted once to the host vault (encrypted at rest) — after that it is not retrievable from this page.
+          </span>
+        </div>
+      </section>
+
+      {vaultQuery.error ? (
+        <div role="alert" style={{ ...panelStyle, borderColor: "#cf222e" }}>
+          Failed to load the vault: {String(vaultQuery.error)}
+        </div>
+      ) : credentials.length === 0 && !vaultQuery.loading ? (
+        <section style={cardStyle}>
+          <p style={{ margin: 0, color: "#57606a", fontSize: 13 }}>
+            No provider credentials configured yet. Add an API key above — Ollama needs no key (local), and every
+            key here is optional: providers stay disabled until you enable them in the Provider Hub.
+          </p>
+        </section>
+      ) : (
+        <section style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          {credentials.map((credential) => {
+            const testState = testing[credential.id];
+            return (
+              <article key={credential.id} style={cardStyle}>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+                  <strong style={{ fontSize: 14 }}>{credential.label}</strong>
+                  <span style={{ ...badgeStyle, background: "#0969da" }}>{credential.providerDisplayName}</span>
+                  <code style={{ background: "#f6f8fa", padding: "2px 8px", borderRadius: 4, fontSize: 13 }}>
+                    {credential.maskedPreview ?? "not yet resolved"}
+                  </code>
+                  <span style={{ ...badgeStyle, background: credential.enabled ? "#1a7f37" : "#6e7781" }}>
+                    {credential.enabled ? "enabled" : "disabled"}
+                  </span>
+                  <span
+                    style={{
+                      ...badgeStyle,
+                      background:
+                        credential.status === "valid"
+                          ? "#1a7f37"
+                          : credential.status === "invalid" || credential.status === "unresolvable"
+                            ? "#b35900"
+                            : "#6e7781",
+                    }}
+                  >
+                    {credential.status}
+                  </span>
+                  <span style={{ ...badgeStyle, background: "#8250df" }}>quota: {credential.quotaScopeLevel}</span>
+                  <span style={{ marginLeft: "auto", color: "#57606a", fontSize: 12 }}>
+                    pool {credential.poolId}
+                    {credential.createdAt ? ` · added ${credential.createdAt.slice(0, 10)}` : ""}
+                    {credential.updatedAt ? ` · updated ${credential.updatedAt.slice(0, 10)}` : ""}
+                  </span>
+                </div>
+
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 10, alignItems: "center" }}>
+                  <button
+                    onClick={() => void testCredential(credential)}
+                    disabled={busy !== null || testState === "testing"}
+                    style={buttonStyle}
+                  >
+                    {testState === "testing" ? "Testing…" : "Test connection"}
+                  </button>
+                  <button
+                    onClick={() => void toggleEnabled(credential)}
+                    disabled={busy !== null}
+                    style={buttonStyle}
+                  >
+                    {credential.enabled ? "Disable" : "Enable"}
+                  </button>
+                  <button
+                    onClick={() => {
+                      setConfirmDelete(credential.id);
+                      setDeleteSecretToo(true);
+                    }}
+                    disabled={busy !== null}
+                    style={{ ...buttonStyle, borderColor: "#cf222e", color: "#cf222e" }}
+                  >
+                    Delete
+                  </button>
+                  <button
+                    onClick={() => {
+                      setProviderId(credential.providerId);
+                      setLabel(`${credential.id.split(":").slice(1).join(":")}-rotated`);
+                      setPoolId(credential.poolId);
+                      setKeyValue("");
+                      setFeedback({
+                        kind: "info",
+                        text:
+                          "Rotation: paste the NEW key above and add it, test it, then delete the old credential — nothing is revoked until you delete the old one, so you can roll back by deleting the new one instead.",
+                      });
+                      window.scrollTo({ top: 0, behavior: "smooth" });
+                    }}
+                    disabled={busy !== null}
+                    style={buttonStyle}
+                  >
+                    Rotate…
+                  </button>
+                  {testState && testState !== "testing" ? (
+                    <span
+                      style={{
+                        fontSize: 12,
+                        color: testState.ok ? "#1a7f37" : "#b35900",
+                      }}
+                    >
+                      {testResultText(testState)}
+                      {testState.ok ? "" : testState.detail ? ` — ${testState.detail.slice(0, 160)}` : ""}
+                    </span>
+                  ) : null}
+                  {credential.lastValidatedAt && !testState ? (
+                    <span style={{ fontSize: 12, color: "#57606a" }}>
+                      last tested {credential.lastValidatedAt.slice(0, 16).replace("T", " ")}
+                      {credential.status === "invalid" && credential.lastError ? ` — ${credential.lastError.slice(0, 120)}` : ""}
+                    </span>
+                  ) : null}
+                </div>
+
+                {confirmDelete === credential.id ? (
+                  <div style={{ marginTop: 10, borderTop: "1px solid #d0d7de", paddingTop: 10, fontSize: 13 }}>
+                    <p style={{ margin: "0 0 8px" }}>
+                      Delete “{credential.label}”? Unbinding removes the credential from this plugin immediately — a
+                      running worker’s next use fails closed. You can also remove the encrypted secret from the vault
+                      entirely.
+                    </p>
+                    <label style={{ display: "flex", gap: 6, alignItems: "center", marginBottom: 8 }}>
+                      <input type="checkbox" checked={deleteSecretToo} onChange={(event) => setDeleteSecretToo(event.target.checked)} />
+                      Also delete the encrypted secret from the vault (cannot be undone; vault-side backups may retain
+                      older encrypted versions until rotated — see the host’s backup policy)
+                    </label>
+                    <div style={{ display: "flex", gap: 8 }}>
+                      <button
+                        onClick={() => void deleteCredential(credential, deleteSecretToo)}
+                        disabled={busy !== null}
+                        style={{ ...vaultPrimaryButtonStyle, background: "#cf222e" }}
+                      >
+                        {busy === `delete:${credential.id}` ? "Deleting…" : "Confirm delete"}
+                      </button>
+                      <button onClick={() => setConfirmDelete(null)} style={buttonStyle}>
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+              </article>
+            );
+          })}
+        </section>
+      )}
+
+      <p style={{ margin: 0, color: "#57606a", fontSize: 12 }}>
+        Ollama is local and needs no key. Multiple keys for the same organization/project must share a quota pool —
+        keys never multiply capacity. Paid providers (Cerebras, Mistral) stay disabled by default and additionally
+        require the signed paid authorization before any paid request.
+      </p>
+    </div>
+  );
+}
+
+const vaultPrimaryButtonStyle: CSSProperties = {
+  ...buttonStyle,
+  background: "#1f883d",
+  color: "#fff",
+  borderColor: "#1f883d",
+};
+
+const vaultLabelStyle: CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
+  gap: 4,
+  fontSize: 12,
+  color: "#333",
+  minWidth: 180,
+};
+
+const vaultInputStyle: CSSProperties = {
+  border: "1px solid #d0d7de",
+  borderRadius: 6,
+  padding: "6px 8px",
+  fontSize: 13,
+  fontFamily: "inherit",
 };

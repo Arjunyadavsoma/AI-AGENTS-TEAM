@@ -59,11 +59,12 @@ function makeService(options: {
     activationStore: new MemoryActivationStore(),
     authorizer,
     env: ENV,
-    credentials: (options.credentials ?? []).map((credential) => ({
+    credentials: (options.credentials ?? []).map((credential, index) => ({
       id: credential.id,
       providerId: credential.providerId,
       poolId: credential.poolId,
       secretRef: { type: "secret_ref" as const, secretId: credential.secretId },
+      configIndex: index, // the worker passes the host config array index
     })),
     secretsClient: {
       async resolve(ref) {
@@ -238,6 +239,33 @@ describe("ProviderHubService routing (Phase 4)", () => {
     expect(mock.requests).toHaveLength(3); // no additional network call
   });
 
+  it("API Key Vault view: masked records with lifecycle metadata and no raw material", async () => {
+    const { service } = makeService({
+      credentials: [
+        { id: "a", providerId: "openrouter", poolId: "openrouter:acctA", secretId: "sec-a", secret: "sk-or_vault_probe_aaaa1111" },
+      ],
+    });
+    await service.setProviderEnabled("openrouter", true, "vault-test");
+    await service.routeAndGenerate({ request: REQUEST, allowedProviders: ["openrouter"] });
+    const vault = service.vaultSnapshot();
+    const raw = JSON.stringify(vault);
+    // Two records: the vault-bound OpenRouter credential + the env-bridge
+    // Groq key from makeService's env (marked by its source).
+    const vaultBound = vault.credentials.filter((credential) => credential.source === "host-config");
+    expect(vaultBound.length).toBe(1);
+    expect(vaultBound[0]).toMatchObject({
+      providerId: "openrouter",
+      providerDisplayName: "OpenRouter",
+      quotaScopeLevel: "account",
+      maskedPreview: "sk-o••••••••1111",
+    });
+    expect(vaultBound[0]!.secretId).toBe("sec-a"); // reference only
+    expect(vaultBound[0]!.configPath).toBe("credentials.0.secretRef");
+    expect(vault.credentials[0]!.createdAt).toBeTruthy();
+    expect(raw).not.toContain("sk-or_vault_probe_aaaa1111");
+    expect(raw).toContain("AES-256-GCM"); // storage note present
+  });
+
   it("redacts every credential surface: snapshots, decisions and usage contain no raw values", async () => {
     const { service } = makeService({
       credentials: [
@@ -250,6 +278,6 @@ describe("ProviderHubService routing (Phase 4)", () => {
     const routing = JSON.stringify(service.routingSnapshot());
     expect(providers).not.toContain("sk-or-redaction-probe-aaaa1111");
     expect(routing).not.toContain("sk-or-redaction-probe-aaaa1111");
-    expect(providers).toContain("sk-o…1111"); // masked preview only
+    expect(providers).toContain("sk-o••••••••1111"); // masked preview only
   });
 });

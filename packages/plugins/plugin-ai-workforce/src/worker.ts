@@ -22,9 +22,12 @@ import {
   defaultPaidAuthorizationStorePath,
 } from "./paid-authorization/store.js";
 import { ProviderHubService } from "./providers/hub/service.js";
+import { ProviderHealthTracker } from "./providers/health.js";
+import type { PlatformConfig } from "./config/schema.js";
 import { FileActivationStore, defaultProviderStatePath } from "./providers/hub/state.js";
 import { defaultRoutingLogPath } from "./routing/analytics.js";
 import { defaultResearchRecordPath } from "./research/service.js";
+import { isSecretRefBinding } from "./routing/types.js";
 
 const PLUGIN_NAME = "ai-workforce";
 const HEALTH_MESSAGE = "AI Workforce Platform ready (phase 4: credentials + quota-aware routing)";
@@ -41,9 +44,12 @@ const HEALTH_MESSAGE = "AI Workforce Platform ready (phase 4: credentials + quot
  */
 const plugin = definePlugin({
   async setup(ctx) {
-    // Host plugin configuration: credential bindings (secret_ref vault
-    // references) + routing section. The file/env config path stays
-    // secret-free by design; the host config never contains raw values.
+    // ── Provider Hub (request-time company config) ─────────────────────────
+    // Company-scoped plugin config does NOT reach worker setup (setup runs
+    // without company scope): the service holder re-reads ctx.config per
+    // request, keyed by the bridge-injected companyId, and rebuilds the
+    // service when the credential bindings change. Config carries secret_ref
+    // bindings only — raw values never enter the plugin.
     let hostConfig: Record<string, unknown> = {};
     try {
       hostConfig = await ctx.config.get();
@@ -51,53 +57,99 @@ const plugin = definePlugin({
       hostConfig = {}; // optional: the env bridge still serves CLI-style runs
     }
     const config = loadPlatformConfig({ env: process.env, hostConfig });
-    const service = new ProviderHubService({
-      config,
-      activationStore: new FileActivationStore(config.runtime.providerStatePath ?? defaultProviderStatePath()),
-      authorizer: new PaidAuthorizer(
-        new FileAuthorizationStore(config.runtime.paidAuthorizationStorePath ?? defaultPaidAuthorizationStorePath()),
-      ),
-      fetchImpl: (input: URL | RequestInfo, init?: RequestInit) => ctx.http.fetch(normalizeUrl(input), init),
-      credentials: config.credentials,
-      secretsClient: {
-        // Narrow adapter over the host's ctx.secrets (PluginSecretsClient).
-        resolve: (ref, options) => ctx.secrets.resolve(ref, options),
-      },
-      routingLogPath: config.runtime.routingLogPath ?? defaultRoutingLogPath(),
-    });
+    // Shared across rebuilds: health state, the paid authorizer and the
+    // vault-resolution plumbing. Quota counters reset on a config change
+    // (documented: rebuilds are rare operator actions).
+    const sharedHealth = new ProviderHealthTracker();
+    const sharedAuthorizer = new PaidAuthorizer(
+      new FileAuthorizationStore(config.runtime.paidAuthorizationStorePath ?? defaultPaidAuthorizationStorePath()),
+    );
+    const secretsClient = {
+      resolve: (ref: Parameters<typeof ctx.secrets.resolve>[0], options?: Parameters<typeof ctx.secrets.resolve>[1]) =>
+        ctx.secrets.resolve(ref, options),
+    };
+    const providerFetch = (input: URL | RequestInfo, init?: RequestInit) => ctx.http.fetch(normalizeUrl(input), init);
 
-    ctx.data.register("providers", async () => service.snapshot());
-    ctx.data.register("routing", async () => service.routingSnapshot());
+    const buildService = (serviceConfig: PlatformConfig): ProviderHubService =>
+      new ProviderHubService({
+        config: serviceConfig,
+        healthTracker: sharedHealth,
+        authorizer: sharedAuthorizer,
+        activationStore: new FileActivationStore(serviceConfig.runtime.providerStatePath ?? defaultProviderStatePath()),
+        fetchImpl: providerFetch,
+        // configIndex carries the host binding path (credentials.{index}.secretRef)
+        // so ctx.secrets.resolve finds the binding row the host wrote.
+        credentials: serviceConfig.credentials.map((credential, index) => ({ ...credential, configIndex: index })),
+        secretsClient,
+        routingLogPath: config.runtime.routingLogPath ?? defaultRoutingLogPath(),
+      });
+
+    let service = buildService(config);
+    let credentialSignature = JSON.stringify(config.credentials);
+
+    /** Re-reads the company-scoped config and rebuilds the service on change. */
+    const currentService = async (params: Record<string, unknown>): Promise<ProviderHubService> => {
+      const companyId = typeof params["companyId"] === "string" ? params["companyId"].trim() : "";
+      if (companyId === "") return service;
+      try {
+        const companyConfig = await ctx.config.get(companyId);
+        const next = loadPlatformConfig({ env: process.env, hostConfig: companyConfig });
+        const signature = JSON.stringify(next.credentials);
+        if (signature !== credentialSignature) {
+          credentialSignature = signature;
+          service = buildService(next);
+          ctx.logger.info(
+            `provider hub: rebuilt for company config change (${next.credentials.length} credential binding(s))`,
+          );
+        }
+      } catch (error) {
+        ctx.logger.warn(
+          `provider hub: company config read failed (${error instanceof Error ? error.message : String(error)}) — serving the last known state`,
+        );
+      }
+      return service;
+    };
+
+    ctx.data.register("providers", async (params: Record<string, unknown>) =>
+      (await currentService(params)).snapshot(),
+    );
+    ctx.data.register("routing", async (params: Record<string, unknown>) =>
+      (await currentService(params)).routingSnapshot(),
+    );
+    // Phase 9 — API Key Vault: masked credential records for the settings page.
+    ctx.data.register("vault", async (params: Record<string, unknown>) =>
+      (await currentService(params)).vaultSnapshot(),
+    );
 
     ctx.actions.register("test-connection", async (params: Record<string, unknown>) => {
       const providerId = requiredString(params, "providerId");
       const credentialId = optionalString(params, "credentialId");
-      return service.testConnection(providerId, credentialId);
+      return (await currentService(params)).testConnection(providerId, credentialId);
     });
 
     ctx.actions.register("set-provider-enabled", async (params: Record<string, unknown>) => {
       const providerId = requiredString(params, "providerId");
       const enabled = params["enabled"] === true;
       const actor = optionalString(params, "actor") ?? "provider-hub";
-      return service.setProviderEnabled(providerId, enabled, actor);
+      return (await currentService(params)).setProviderEnabled(providerId, enabled, actor);
     });
 
     ctx.actions.register("refresh-models", async (params: Record<string, unknown>) => {
       const providerId = requiredString(params, "providerId");
       const credentialId = optionalString(params, "credentialId");
-      return service.refreshModels(providerId, credentialId);
+      return (await currentService(params)).refreshModels(providerId, credentialId);
     });
 
     ctx.actions.register("validate-credential", async (params: Record<string, unknown>) => {
       const credentialId = requiredString(params, "credentialId");
-      return service.validateCredential(credentialId);
+      return (await currentService(params)).validateCredential(credentialId);
     });
 
     ctx.actions.register("set-credential-enabled", async (params: Record<string, unknown>) => {
       const credentialId = requiredString(params, "credentialId");
       const enabled = params["enabled"] === true;
       const actor = optionalString(params, "actor") ?? "provider-hub";
-      return service.setCredentialEnabled(credentialId, enabled);
+      return (await currentService(params)).setCredentialEnabled(credentialId, enabled);
     });
 
     ctx.actions.register("preview-routing", async (params: Record<string, unknown>) => {
@@ -105,7 +157,7 @@ const plugin = definePlugin({
       const allowedProviders = Array.isArray(params["allowedProviders"])
         ? (params["allowedProviders"] as unknown[]).filter((value): value is string => typeof value === "string")
         : undefined;
-      return service.previewRouting({
+      return (await currentService(params)).previewRouting({
         request: { messages: [{ role: "user", content: "routing preview" }] },
         strategy: strategy === undefined ? undefined : (strategy as never),
         allowedProviders,
@@ -305,11 +357,34 @@ const plugin = definePlugin({
     let approvalService: import("./approvals/service.js").ApprovalService | undefined;
     if (config.features.approvals) {
       const { ApprovalService, defaultApprovalStorePath } = await import("./approvals/service.js");
+      // Phase 8.1: the audit signing secret arrives as a host-vault secret_ref
+      // binding (approvals.signingSecretRef, declared secret-ref in the
+      // manifest) — resolved through ctx.secrets at setup. Falls back to the
+      // instance env (CLI/tests); fail-closed if neither is available.
+      let approvalSigningSecret: string | undefined;
+      const approvalsHostConfig = (hostConfig["approvals"] ?? {}) as { signingSecretRef?: unknown };
+      if (isSecretRefBinding(approvalsHostConfig.signingSecretRef)) {
+        try {
+          approvalSigningSecret = await ctx.secrets.resolve(approvalsHostConfig.signingSecretRef, {
+            configPath: "approvals.signingSecretRef",
+          });
+        } catch (error) {
+          ctx.logger.warn(
+            `approvals: failed to resolve the signing secret from the vault binding (${error instanceof Error ? error.message : String(error)}) — decisions stay fail-closed`,
+          );
+        }
+      }
       approvalService = new ApprovalService({
         storePath: config.runtime.approvalStorePath ?? defaultApprovalStorePath(),
+        signingSecret: approvalSigningSecret,
         log: (line) => ctx.logger.info(line),
       });
       await approvalService.load();
+      if (!approvalSigningSecret && !process.env["AWP_PAID_AUTH_SIGNING_SECRET"]) {
+        ctx.logger.warn(
+          "approvals: no signing secret bound (bind approvals.signingSecretRef in the plugin config, or set AWP_PAID_AUTH_SIGNING_SECRET on the instance) — approval decisions fail closed",
+        );
+      }
 
       ctx.data.register("approvals", async (params: Record<string, unknown>) => {
         const companyId = requiredString(params, "companyId");
@@ -432,7 +507,7 @@ const plugin = definePlugin({
         }
         workforce.begin(task.agentId);
         try {
-          const outcome = await service.routeAndGenerate({
+          const outcome = await (await currentService(params)).routeAndGenerate({
             request: { messages: [{ role: "user", content: prompt }] },
           });
           const completed = await workforce.completeTask(companyId, taskId, `served by ${outcome.candidate.providerId}/${outcome.candidate.modelId}`);

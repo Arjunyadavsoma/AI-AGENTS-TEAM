@@ -57,7 +57,7 @@ export interface ProviderHubServiceOptions {
   healthTracker?: ProviderHealthTracker;
   env?: Record<string, string | undefined>;
   /** Credential bindings from the operator's host plugin configuration. */
-  credentials?: CredentialBinding[];
+  credentials?: Array<CredentialBinding & { configIndex?: number }>;
   /** The host's ctx.secrets (vault resolution for host-config credentials). */
   secretsClient?: SecretsClient;
   companyId?: string;
@@ -77,6 +77,12 @@ export interface MaskedCredentialSummary {
   maskedPreview: string | null;
   lastValidatedAt?: string;
   lastError?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  /** Vault reference id for host-config credentials (a reference, never a secret value). */
+  secretId?: string;
+  /** The host binding's config path (needed for ctx.secrets resolution). */
+  configPath?: string;
 }
 
 export interface ProviderSummary {
@@ -111,6 +117,20 @@ export interface RoutingSnapshot {
   pools: PoolQuotaSnapshot[];
   inFlight: Array<{ credentialId: string; inFlight: number; poolId: string; poolInFlight: number }>;
   strategy: RoutingStrategyId;
+}
+
+/** Phase 9: the API Key Vault view — masked credential records with lifecycle metadata. */
+export interface VaultCredentialView extends MaskedCredentialSummary {
+  providerId: string;
+  providerDisplayName: string;
+  quotaScopeLevel: ProviderDefinition["quotaScope"]["level"];
+}
+
+export interface VaultSnapshot {
+  generatedAt: string;
+  credentials: VaultCredentialView[];
+  /** What the vault stores: host-vault bindings only (env-bridge records are CLI/test convenience). */
+  storageNote: string;
 }
 
 export class ProviderHubService {
@@ -202,6 +222,32 @@ export class ProviderHubService {
       pools: this.ledger.snapshot(),
       inFlight: this.credentials.inFlightSnapshot(),
       strategy: this.config.routing.strategy,
+    };
+  }
+
+  /**
+   * Phase 9 — API Key Vault view: every credential with masked previews only,
+   * provider association, quota scope and lifecycle metadata. The vault page
+   * consumes this; raw values and ciphertext never appear.
+   */
+  vaultSnapshot(): VaultSnapshot {
+    const credentials: VaultCredentialView[] = this.credentials
+      .list()
+      .filter((record) => record.source !== "auth-none")
+      .map((record) => {
+        const definition = providerDefinitionById(record.providerId);
+        return {
+          ...this.maskedCredential(record),
+          providerId: record.providerId,
+          providerDisplayName: definition?.displayName ?? record.providerId,
+          quotaScopeLevel: definition?.quotaScope.level ?? "account",
+        };
+      });
+    return {
+      generatedAt: new Date().toISOString(),
+      credentials,
+      storageNote:
+        "Credential values live ONLY in the Paperclip host vault (AES-256-GCM encrypted at rest); this plugin stores references and masked previews, and resolves values in memory per call.",
     };
   }
 
@@ -513,6 +559,10 @@ export class ProviderHubService {
       maskedPreview: record.maskedPreview ?? null,
       lastValidatedAt: record.lastValidatedAt,
       lastError: record.lastError,
+      createdAt: record.createdAt,
+      updatedAt: record.updatedAt,
+      secretId: record.secretRef?.secretId,
+      configPath: record.configPath,
     };
   }
 

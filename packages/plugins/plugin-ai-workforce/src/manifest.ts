@@ -4,7 +4,7 @@ import type { PaperclipPluginManifestV1 } from "@paperclipai/plugin-sdk";
  * Stable plugin ID used by host registration and namespacing.
  */
 const PLUGIN_ID = "paperclip.ai-workforce";
-const PLUGIN_VERSION = "0.4.0";
+const PLUGIN_VERSION = "0.5.0";
 // Host rule (validated at install): a page slot's routePath is a lowercase
 // single-segment slug (letters, numbers, hyphens). The page renders at
 // /<companyPrefix>/provider-hub.
@@ -26,17 +26,17 @@ const manifest: PaperclipPluginManifestV1 = {
   version: PLUGIN_VERSION,
   displayName: "AI Workforce Platform",
   description:
-    "Platform services for the AI workforce. Phase 4 ships multi-credential provider access (host-vault secret references, quota pools, per-credential concurrency) and quota-aware routing with ten strategies, free-tier-only fallback, pre-request limit enforcement and routing analytics on top of the Phase 3 provider hub.",
+    "Platform services for the AI workforce. Phase 9 ships the API Key Vault (company settings page over the host's AES-256-GCM secret vault: add, test, rotate and delete provider credentials with masked previews only) plus multi-credential quota-aware routing (Phase 4), classified shared memory (Phase 5), research with citation integrity (Phase 6), the admission-gated workforce (Phase 7) and the approval center (Phase 8).",
   author: "AI Workforce Platform",
   categories: ["connector"],
-  capabilities: ["ui.page.register", "http.outbound", "secrets.read-ref"],
+  capabilities: ["ui.page.register", "http.outbound", "secrets.read-ref", "instance.settings.register"],
   instanceConfigSchema: {
     type: "object",
     properties: {
       credentials: {
         type: "array",
         description:
-          "Provider credentials. Each entry binds a host-vault secret reference to a provider and a quota pool; credentials sharing a pool share quota and never multiply capacity.",
+          "Provider credentials. Each entry binds a host-vault secret reference to a provider and a quota pool; credentials sharing a pool share quota and never multiply capacity. Manage them from Settings → AI Providers → API Key Vault.",
         items: {
           type: "object",
           properties: {
@@ -52,8 +52,9 @@ const manifest: PaperclipPluginManifestV1 = {
                 "Quota pool. Credentials from the SAME organization/project/account MUST share a poolId (shared limits). Separate accounts use separate poolIds.",
             },
             secretRef: {
-              type: "object",
-              description: "Bound in this UI as a vault secret reference (never a raw key value).",
+              type: "string",
+              format: "secret-ref",
+              description: "Host-vault secret reference (bound in the API Key Vault; never a raw key value).",
             },
             enabled: { type: "boolean" },
           },
@@ -81,6 +82,17 @@ const manifest: PaperclipPluginManifestV1 = {
           maxCandidates: { type: "number", description: "Fallback chain length (default 3)." },
         },
       },
+      approvals: {
+        type: "object",
+        description: "Approval center. The signing secret signs the audit hash chain and file seal.",
+        properties: {
+          signingSecretRef: {
+            type: "string",
+            format: "secret-ref",
+            description: "Host-vault secret reference holding the approval signing secret (bind in Settings; never a raw value).",
+          },
+        },
+      },
     },
   },
   entrypoints: {
@@ -95,6 +107,13 @@ const manifest: PaperclipPluginManifestV1 = {
         displayName: "Provider Hub",
         exportName: "ProviderHubPage",
         routePath: PROVIDER_HUB_ROUTE,
+      },
+      {
+        type: "companySettingsPage",
+        id: "awp-api-key-vault",
+        displayName: "API Key Vault",
+        exportName: "ApiKeyVaultPage",
+        routePath: "api-key-vault",
       },
     ],
   },

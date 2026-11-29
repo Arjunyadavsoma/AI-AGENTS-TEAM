@@ -4,12 +4,12 @@ import { EnvCredentialResolver, maskSecret } from "./credentials.js";
 
 describe("maskSecret", () => {
   it("masks long keys to a head/tail preview", () => {
-    expect(maskSecret("gsk_ABCDEFGHIJKLMNOP1234")).toBe("gsk_…1234");
+    expect(maskSecret("gsk_ABCDEFGHIJKLMNOP1234")).toBe("gsk_••••••••1234");
   });
 
   it("fully masks short values", () => {
-    expect(maskSecret("short")).toBe("…****");
-    expect(maskSecret("exactly-11c")).toBe("…****");
+    expect(maskSecret("short")).toBe("••••••••");
+    expect(maskSecret("exactly-11c")).toBe("••••••••");
   });
 });
 
@@ -21,7 +21,7 @@ describe("EnvCredentialResolver", () => {
     expect(secret).toMatchObject({
       providerId: "groq",
       reference: "env:GROQ_API_KEY",
-      maskedPreview: "gsk_…9876",
+      maskedPreview: "gsk_••••••••9876",
     });
     expect(secret.secret).toBe("gsk_super_secret_key_9876");
   });

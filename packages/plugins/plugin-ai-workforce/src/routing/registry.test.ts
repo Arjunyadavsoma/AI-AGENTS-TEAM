@@ -25,8 +25,8 @@ function fakeSecrets(values: Record<string, string>, calls: SecretCall[] = []): 
   };
 }
 
-function binding(id: string, providerId: string, secretId: string, poolId?: string): ConfigCredentialInput {
-  return { id, providerId, poolId, secretRef: { type: "secret_ref", secretId } };
+function binding(id: string, providerId: string, secretId: string, poolId?: string, configIndex?: number): ConfigCredentialInput {
+  return { id, providerId, poolId, secretRef: { type: "secret_ref", secretId }, configIndex };
 }
 
 describe("CredentialRegistry", () => {
@@ -34,7 +34,7 @@ describe("CredentialRegistry", () => {
     const registry = new CredentialRegistry({ env: ENV });
     const groq = registry.get("groq:env");
     expect(groq).toMatchObject({ providerId: "groq", source: "env", poolId: "groq:env", enabled: true });
-    expect(groq?.maskedPreview).toBe("gsk_…1111");
+    expect(groq?.maskedPreview).toBe("gsk_••••••••1111");
     // The raw value NEVER appears in the record.
     expect(JSON.stringify(registry.list())).not.toContain("gsk_registry_probe_1111");
   });
@@ -90,14 +90,17 @@ describe("CredentialRegistry", () => {
     const calls: SecretCall[] = [];
     const registry = new CredentialRegistry({
       env: {},
-      configCredentials: [binding("a", "groq", "sec-groq-a")],
+      // configIndex 0 = the entry's position in the host config array — the
+      // host writes binding rows at credentials.{index}.secretRef, and the
+      // registry must resolve with exactly that path.
+      configCredentials: [binding("a", "groq", "sec-groq-a", undefined, 0)],
       secretsClient: fakeSecrets({ "sec-groq-a": "gsk_vault_probe_aaaa1111" }, calls),
     });
     const secret = await registry.resolveAdapterSecret("groq", "groq:a");
     expect(secret.secret).toBe("gsk_vault_probe_aaaa1111");
-    expect(secret.maskedPreview).toBe("gsk_…1111");
+    expect(secret.maskedPreview).toBe("gsk_••••••••1111");
     expect(secret.credentialId).toBe("groq:a");
-    expect(calls).toEqual([{ secretId: "sec-groq-a", configPath: "credentials.groq:a.secretRef" }]);
+    expect(calls).toEqual([{ secretId: "sec-groq-a", configPath: "credentials.0.secretRef" }]);
     // Second resolution goes through the vault again (rotation-compatible).
     await registry.resolveAdapterSecret("groq", "groq:a");
     expect(calls.length).toBe(2);
@@ -140,6 +143,27 @@ describe("CredentialRegistry", () => {
     const secret = await registry.resolveAdapterSecret("groq", "groq:a");
     // Explicitly requesting a disabled credential falls back to a usable one.
     expect(secret.credentialId).toBe("groq:b");
+  });
+
+  it("carries vault lifecycle metadata for the API Key Vault view (masked, reference-only)", async () => {
+    const registry = new CredentialRegistry({
+      env: {},
+      configCredentials: [
+        binding("a", "groq", "sec-groq-a", "groq:org1", 1),
+        binding("b", "groq", "sec-groq-b", "groq:org1", 2),
+      ],
+      secretsClient: fakeSecrets({ "sec-groq-a": "gsk_vault_probe_aaaa1111" }),
+    });
+    const record = registry.get("groq:a")!;
+    expect(record.configPath).toBe("credentials.1.secretRef");
+    expect(record.createdAt).toBeTruthy();
+    expect(record.updatedAt).toBeTruthy();
+    expect(record.secretRef?.secretId).toBe("sec-groq-a");
+    await registry.resolveAdapterSecret("groq", "groq:a");
+    // Validation updates lifecycle timestamps, never stores the raw value.
+    const updated = registry.get("groq:a")!;
+    expect(updated.status).toBe("valid");
+    expect(JSON.stringify(updated)).not.toContain("gsk_vault_probe_aaaa1111");
   });
 
   it("enforces per-credential and per-pool in-flight concurrency caps", () => {

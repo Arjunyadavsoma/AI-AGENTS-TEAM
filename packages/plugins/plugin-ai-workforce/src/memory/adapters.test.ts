@@ -128,7 +128,7 @@ describe("EmbeddingCredentialSource", () => {
     expect(source.hasCredential("jina-free")).toBe(false);
     const secret = await source.resolve("gemini-free");
     expect(secret.secret).toBe("AIza_probe_key_value_12345");
-    expect(secret.maskedPreview).toBe("AIza…2345");
+    expect(secret.maskedPreview).toBe("AIza••••••••2345");
     const local = await source.resolve("ollama-local");
     expect(local.secret).toBeUndefined();
     expect(local.reference).toBe("local (no credential)");

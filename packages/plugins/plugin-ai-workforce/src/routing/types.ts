@@ -60,12 +60,16 @@ export interface CredentialRecord {
   envVar?: string;
   /** Quota pool: credentials sharing a poolId share quota (never multiply). */
   poolId: string;
+  /** The host binding's config path (credentials.{index}.secretRef) — required for ctx.secrets.resolve. */
+  configPath?: string;
   enabled: boolean;
   status: CredentialStatus;
   lastValidatedAt?: string;
-  /** Masked preview (e.g. "gsk_…9f2c"); filled only after a successful resolution; NEVER the raw value. */
+  /** Masked preview (e.g. "gsk_••••••••9xK2"); filled only after a successful resolution; NEVER the raw value. */
   maskedPreview?: string;
   lastError?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 // ─── Quota pools and limits ─────────────────────────────────────────────────

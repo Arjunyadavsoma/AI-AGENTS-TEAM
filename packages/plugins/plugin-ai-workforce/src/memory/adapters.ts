@@ -328,6 +328,6 @@ export class EmbeddingCredentialSource {
 }
 
 function mask(value: string): string {
-  if (value.length < 12) return "…****";
-  return `${value.slice(0, 4)}…${value.slice(-4)}`;
+  if (value.length < 12) return "••••••••";
+  return `${value.slice(0, 4)}••••••••${value.slice(-4)}`;
 }
