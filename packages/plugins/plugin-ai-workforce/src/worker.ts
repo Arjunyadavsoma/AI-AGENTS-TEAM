@@ -412,9 +412,16 @@ const plugin = definePlugin({
             approvalConfigSignature = signature;
             let nextSecret: string | undefined;
             if (isSecretRefBinding(nextApprovals.signingSecretRef)) {
-              nextSecret = await ctx.secrets
-                .resolve(nextApprovals.signingSecretRef, { configPath: "approvals.signingSecretRef" })
-                .catch(() => undefined);
+              try {
+                nextSecret = await ctx.secrets.resolve(nextApprovals.signingSecretRef, {
+                  companyId,
+                  configPath: "approvals.signingSecretRef",
+                });
+              } catch (error) {
+                ctx.logger.warn(
+                  `approvals: signing-secret vault resolution failed (${error instanceof Error ? error.message : String(error)}) — decisions stay fail-closed`,
+                );
+              }
             }
             const rebuilt = buildApprovals(nextSecret);
             await rebuilt.load();
