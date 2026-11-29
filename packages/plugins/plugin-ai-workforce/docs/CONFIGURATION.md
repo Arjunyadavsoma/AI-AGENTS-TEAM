@@ -1,0 +1,106 @@
+# Configuration reference
+
+The platform is configured by three layers, in precedence order (later wins):
+
+1. **Built-in defaults** — the approved Phase 1 Rev 2 decisions, compiled into
+   `src/config/schema.ts`. They can be relied on with no configuration at
+   all.
+2. **Configuration file** — a JSON document passed to `loadPlatformConfig()`
+   by the host integration (conventionally `awp.config.json`). Non-secret
+   values only; see the secrets policy below.
+3. **Environment variables** — a fixed `AWP_*` allowlist, listed below.
+
+The result is validated with zod (strict objects: unknown keys fail loudly,
+including typos and secret-looking fields) and returned deeply frozen.
+
+## Zero-cost and classification are enforced by the schema itself
+
+These are policy decisions, not configuration options:
+
+- `budget.zeroCostDefault` is the literal `true` and
+  `budget.paidRoutingEnabled` is the literal `false`. There is **no
+  representable configuration state in which paid routing is enabled**;
+  `onFreeExhaustion` accepts only `queue` or `fail` — an `escalate-paid` value
+  does not parse. Enabling paid usage can only happen through a deliberate
+  schema change with owner approval, never a config flip.
+- A provider with `credentialClass: "paid"` (Cerebras, Mistral by default)
+  **cannot be enabled through configuration at all** — the schema rejects it.
+  Paid activation goes through the explicit owner-approval workflow built in
+  later phases.
+- Unknown content defaults to the `restricted` classification tier (the most
+  restrictive); the four canonical tiers (`public`, `internal`,
+  `confidential`, `restricted`) are always present — partial tier maps are
+  merged with the approved matrix, and a config that removes one does not
+  parse. A `never`/`deferred` tier with eligible providers does not parse.
+
+## Environment variables (complete allowlist)
+
+| Variable | Effect |
+| --- | --- |
+| `AWP_PROVIDER_GROQ_ENABLED` / `_GEMINI_` / `_OPENROUTER_` / `_CEREBRAS_` / `_SAMBANOVA_` / `_MISTRAL_` / `_OLLAMA_` | Enable a provider in configuration. All default to `false`. Values `true`/`1`/`false`/`0`. Enabling a **paid**-class provider this way is rejected by the schema. |
+| `AWP_FEATURE_MEMORY` / `_RESEARCH` / `_WORKFORCE` / `_APPROVALS` / `_OBSERVABILITY` | Feature flags; all default `false` until their phase ships. |
+| `AWP_DATABASE_POOLED_URL` | Pooled connection string for application traffic (Neon `-pooler` endpoint, port 6543). |
+| `AWP_DATABASE_DIRECT_URL` | Direct connection string for migrations/DDL (Neon direct endpoint, port 5432). |
+| `AWP_DATABASE_PREPARED_STATEMENTS` | `auto` (default) / `enabled` / `disabled`. `auto` disables protocol-level prepared statements on pooled endpoints (transaction-mode poolers don't support them). |
+| `AWP_DATABASE_SSL` | `auto` (default) / `require` / `disable`. `auto` requires TLS for remote endpoints. |
+| `AWP_CLASSIFICATION_DEFAULT_TIER` | One of `public`, `internal`, `confidential`, `restricted`. Defaults to `restricted`. |
+| `AWP_WORKER_HOSTING` | `undecided` (default) / `self-hosted` / `home-server` / `free-tier-cloud` / `managed`. Stays `undecided` until the Phase 10 hosting decision. |
+| `AWP_BUDGET_ON_FREE_EXHAUSTION` | `queue` (default) / `fail`. There is no paid-escalation value by design. |
+
+Any other `AWP_*` variable in the environment throws an `UnknownEnvVarError`
+listing the allowlist, so typos never pass silently.
+
+## Configuration file format
+
+The file is a JSON document mirroring the schema. Example (partial — every
+section defaults, so an empty file is valid):
+
+```json
+{
+  "providers": {
+    "groq": { "enabled": false, "note": "verify free tier before enabling" }
+  },
+  "features": { "memory": false },
+  "classification": {
+    "defaultTier": "restricted",
+    "tiers": {
+      "public": { "externalProcessing": "allowed", "eligibleEmbeddingProviders": ["gemini-free"] }
+    }
+  },
+  "worker": { "hosting": "undecided" },
+  "database": { "preparedStatements": "auto", "ssl": "auto" }
+}
+```
+
+`providers` and `classification.tiers` are merged over the approved defaults
+(a partial file never drops the other providers or the other three tiers).
+
+## Secrets policy
+
+Secrets never enter this configuration — the rule is enforced three ways:
+
+1. **Structurally**: there is no field for a provider credential, token or
+   key anywhere in the schema. Provider credentials live only in Paperclip's
+   encrypted secrets store via connections (see `docs/SETUP.md`).
+2. **Key scan**: `loadPlatformConfig()` walks the whole file and throws
+   `SecretInConfigError` for any key matching
+   `(secret|password|passphrase|api[-_]?key|token|credential|private[-_]?key)`
+   at any depth — before schema parsing.
+3. **Strict objects**: any unrecognized key (including secret-looking ones)
+   fails validation instead of being silently stripped.
+
+Database URLs may contain inline credentials (`postgres://user:pass@...`) —
+that is the standard Postgres URL convention and matches how upstream
+handles `DATABASE_URL`; treat the file/env holding them accordingly.
+
+## Defaults table (approved Phase 1 Rev 2 decisions)
+
+| Area | Default |
+| --- | --- |
+| Providers | all seven disabled; Cerebras + Mistral `paid`; Ollama `free-local` |
+| Features | all off |
+| Budget | zero-cost, paid routing disabled, exhaustion → queue |
+| Classification | default tier `restricted`; public → Gemini Free / Cloudflare / OpenRouter-free / Jina; internal → Cloudflare only; confidential → deferred (keyword-only); restricted → never external |
+| Worker | hosting undecided, outbound-only, 2 per credential / 1 per agent |
+| Database | prepared statements auto, ssl auto |
+| Storage | upstream storage service |
