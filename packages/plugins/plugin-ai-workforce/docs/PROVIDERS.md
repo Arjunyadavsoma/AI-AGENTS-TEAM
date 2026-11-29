@@ -14,6 +14,69 @@ Never assume a provider has a permanent free tier. Free-tier status is stored
 per model, re-derived at discovery time, and `unknown` means "not eligible"
 under the zero-cost policy.
 
+## Phase 3.1 re-verification and live-test status (2026-11-29)
+
+All source URLs were re-opened during independent verification. Confirmations
+and corrections:
+
+- **Cerebras, OpenRouter, Mistral, Ollama**: confirmed exactly (payment-method
+  gate, 20 RPM / 50 RPD vs 1000 RPD free-model limits, billing activation
+  requirement, local no-auth endpoint).
+- **Groq**: refined — the rate-limits page now shows a single table (30 RPM /
+  1K RPD / 8K TPM / 200K TPD for gpt-oss models) labeled "base limits for the
+  Developer plan", and no longer shows the conflicting 250K TPM variant; the
+  page never explicitly states the numbers apply to the free tier, so exact
+  free-tier limits remain UNKNOWN and 429s are handled at runtime.
+- **SambaNova**: confirmed; the 25-API-key cap is per user and its actual
+  source is the API-keys page (https://docs.sambanova.ai/docs/en/get-started/api-keys-urls.md
+  — "Each user can generate and use up to 25 API keys"), not the rate-limits
+  page. Keys never multiply quota.
+- **Gemini**: transport caveat — the official function-calling page now
+  documents the new Interactions API (typed inputs, no `contents`/`role`
+  shape) and no longer shows a generateContent function-calling round-trip.
+  The adapter's basic generation/streaming/models calls use the still-
+  documented generateContent endpoints, but its multi-turn tool-result wire
+  shape is UNVERIFIED against current official examples; verify against the
+  live API or migrate to the Interactions API before production tool use.
+
+### Live-test status (Phase 3.1)
+
+| Provider | Live smoke | Reason |
+| --- | --- | --- |
+| Groq | **BLOCKED** | no credential supplied in the environment |
+| SambaNova | **BLOCKED** | no credential supplied |
+| Gemini | **BLOCKED** | no credential supplied |
+| OpenRouter | **BLOCKED** | no credential supplied |
+| Ollama | **BLOCKED** | no local endpoint (127.0.0.1:11434 refused) |
+| Cerebras, Mistral | not attempted (by design) | paid-disabled: no accounts, no payment methods, no paid requests — ever |
+
+No live provider request was made or fabricated. All adapter behavior is
+covered by deterministic mock tests (189 platform tests); the paid-authorization
+CLI was smoke-tested against a real temp store (grant → verify → audit →
+tamper detection, exit codes checked). When real keys are installed, the
+Provider Hub's Test connection / Refresh models actions exercise the identical
+code paths.
+
+### Phase 3.1 hardening (from the independent review)
+
+- The guarded `generate()` entry now checks paid authorization **with the
+  model id** — a model-scoped grant can no longer be escaped by selecting a
+  different model on the same paid provider.
+- Authorization-store writes are serialized (in-process + cross-process lock
+  file with stale-lock recovery); concurrent grants/revokes from CLI and
+  worker can never lose updates.
+- The audit trail is a signed hash chain plus a signed file seal: entry
+  modification/insertion breaks the chain at the first affected index, and
+  tail truncation (deleting the last events) breaks the seal. `cli.js audit`
+  exits 1 on any tamper.
+- **Runtime finding (host integration)**: the page-slot `routePath` must be a
+  single lowercase segment (host manifest rule, validated at install) — fixed
+  from the two-segment route that install rejected. And the host does not
+  pass the server environment into plugin workers, so the env-based
+  credential bridge cannot resolve provider keys under the host: credentials
+  must flow through the host's secrets infrastructure (Phase 4 credential
+  registry — required, not optional, for any live provider call).
+
 ## Architecture
 
 ```
@@ -57,11 +120,11 @@ approved embedding architecture behind the data-classification gate (Phase 5).
 
 | Provider | Free tier | Free limits (published) | Quota scope | Payment required | Data use (free tier) |
 | --- | --- | --- | --- | --- | --- |
-| Groq | yes | exact numbers UNKNOWN — two official pages conflict (rate-limits page: 30 RPM / 1K RPD / 8K TPM / 200K TPD for gpt-oss; models page: 250K TPM / 1K RPM); detect 429s at runtime | **organization** — keys share the org quota | no (upgrade requires payment) | no training (Services Agreement §4.2) |
+| Groq | yes | exact numbers UNKNOWN — page lists 30 RPM / 1K RPD / 8K TPM / 200K TPD as "Developer plan base limits" but never states they apply to the free tier (re-verified 2026-11-29); detect 429s at runtime | **organization** — keys share the org quota | no (upgrade requires payment) | no training (Services Agreement §4.2) |
 | Gemini | yes | exact free RPM/TPM/RPD not published (per-project, viewable in AI Studio); resets midnight Pacific | **project** | no | **trains on content** + human reviewers → classification gate: public tier only |
 | OpenRouter | yes (`:free` models) | 20 RPM / 50 RPD (no credits) or 1000 RPD (≥10 credits purchased) | **account** — extra keys do NOT raise limits | no | no training by default (opt-in) |
 | Cerebras | **no** | payment-gated $5 one-time credit (expires 30 days); trial-tier limits only while credit lasts | **organization** | **yes** (any API access) | no training |
-| SambaNova | yes | gpt-oss-120b / gemma-4-31B-it: 20 RPM / 20 RPD / 200K tokens/day; MiniMax / GLM limits unpublished → `unknown` | **account** (25 keys share account limits) | no | no training (Customer Content) |
+| SambaNova | yes | gpt-oss-120b / gemma-4-31B-it: 20 RPM / 20 RPD / 200K tokens/day; MiniMax / GLM limits unpublished → `unknown` | **account** (per user: up to 25 keys share one budget) | no | no training (Customer Content) |
 | Mistral | **no** | — | **account** | **yes** (billing activation for API keys) | training possible unless opted out |
 | Ollama | local, unlimited | local requests never leave the machine | local | no (cloud is pay-per-token, not used) | n/a (local) |
 

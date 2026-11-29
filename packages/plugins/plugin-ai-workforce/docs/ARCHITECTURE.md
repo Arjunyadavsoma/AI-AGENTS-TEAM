@@ -92,11 +92,25 @@ Phase 3 (multi-provider AI hub) grew the plugin along the same rules — no
 upstream file was modified, and the host integration uses the sanctioned
 bridge mechanisms only:
 
-- **UI**: the Provider Hub is a plugin `page` slot
-  (`routePath /ai-workforce/providers`) rendered from `dist/ui`; it reads data
-  via `usePluginData("providers")` and triggers backend logic via
+- **UI**: the Provider Hub is a plugin `page` slot (`routePath provider-hub`,
+  a single lowercase segment per the host's install-time manifest rule;
+  renders at `/<companyPrefix>/provider-hub`) served from `dist/ui`; it reads
+  data via `usePluginData("providers")` and triggers backend logic via
   `usePluginAction(...)` — both proxied by the host to the worker's
   `ctx.data` / `ctx.actions` registrations.
+- **Plugin loading**: the host activates workspace plugins only through an
+  explicit local-path install (`POST /api/plugins/install` with
+  `isLocalPath`, or `paperclipai plugin install <abs path>`) — verified live
+  in Phase 3.1; the install validates the manifest, auto-builds when needed,
+  and activates the worker.
+- **Credentials (runtime constraint found in Phase 3.1)**: the host
+  deliberately does NOT pass the server's environment into plugin workers
+  (`plugin-worker-manager.ts`: only PATH/NODE_*/TZ cross). The env-based
+  credential bridge therefore cannot resolve provider keys inside a hosted
+  worker — credentials must reach plugins through the host's secrets
+  infrastructure (`ctx.secrets` / connections), which is precisely the Phase 4
+  credential-registry work. Until then, no live provider call is possible
+  under the host (fail-closed, not silent).
 - **Outbound HTTP**: all provider calls go through `ctx.http.fetch` under the
   manifest's `http.outbound` capability (host-enforced, traced).
 - **Paid authorization**: automatic paid routing remains unrepresentable in
