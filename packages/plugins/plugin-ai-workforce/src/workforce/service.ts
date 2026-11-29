@@ -24,6 +24,12 @@ export interface WorkforceServiceOptions {
   /** State file (org + tasks + admissions). Default: ~/.paperclip/awp/workforce-state.json */
   statePath?: string | null;
   log?: (line: string) => void;
+  /**
+   * Phase 8 enforcement hook: returns "allow" when an approved, unexpired
+   * request covers the action class. Without the hook (or when it denies),
+   * gated action classes stay blocked fail-closed (Phase 7 behavior).
+   */
+  approvalEnforcement?: (companyId: string, actionClass: ApprovalRequiredAction) => "allow" | "deny";
 }
 
 export function defaultWorkforceStatePath(): string {
@@ -45,11 +51,13 @@ export class WorkforceService {
   private state: WorkforceState;
   private readonly statePath: string | null;
   private readonly log: (line: string) => void;
+  private readonly approvalEnforcement: WorkforceServiceOptions["approvalEnforcement"];
   private readonly inFlightByAgent = new Map<string, number>();
 
   constructor(options: WorkforceServiceOptions = {}) {
     this.statePath = options.statePath === undefined ? defaultWorkforceStatePath() : options.statePath;
     this.log = options.log ?? (() => undefined);
+    this.approvalEnforcement = options.approvalEnforcement;
     this.state = emptyState();
   }
 
@@ -174,7 +182,12 @@ export class WorkforceService {
       throw new AdmissionDeniedError(`agent "${agentId}" may not use tool "${tool}" (allowed: ${profile.tools.join(", ")})`);
     }
     if (options.actionClass) {
-      throw new ApprovalRequiredError(options.actionClass);
+      // Phase 8 hook: an approved, unexpired request allows the gated class;
+      // otherwise the action stays blocked fail-closed.
+      if (this.approvalEnforcement?.(companyId, options.actionClass) !== "allow") {
+        throw new ApprovalRequiredError(options.actionClass);
+      }
+      this.log(`workforce: gated action "${options.actionClass}" allowed by an approved request`);
     }
     const task = this.state.tasks.find((entry) => entry.taskId === taskId && entry.companyId === companyId);
     if (!task) throw new AdmissionDeniedError(`unknown task "${taskId}" for this company`);

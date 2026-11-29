@@ -127,7 +127,7 @@ export interface StoreIntegrityVerification {
  * tail truncation — deleting the last events — that a hash chain alone cannot.
  */
 export function verifyStoreIntegrity(
-  file: Pick<PaidAuthorizationFile, "records" | "audit" | "seal">,
+  file: { records: readonly unknown[]; audit: readonly AuditEntry[]; seal?: AuthorizationFileSeal },
   signingSecret: string,
 ): StoreIntegrityVerification {
   const auditChain = verifyAuditChain(file.audit, signingSecret);

@@ -301,6 +301,69 @@ const plugin = definePlugin({
       );
     }
 
+    // ── Approval policies and autonomy enforcement (Phase 8) ────────────
+    let approvalService: import("./approvals/service.js").ApprovalService | undefined;
+    if (config.features.approvals) {
+      const { ApprovalService, defaultApprovalStorePath } = await import("./approvals/service.js");
+      approvalService = new ApprovalService({
+        storePath: config.runtime.approvalStorePath ?? defaultApprovalStorePath(),
+        log: (line) => ctx.logger.info(line),
+      });
+      await approvalService.load();
+
+      ctx.data.register("approvals", async (params: Record<string, unknown>) => {
+        const companyId = requiredString(params, "companyId");
+        const requests = approvalService!.list(companyId);
+        const integrity = (() => {
+          try {
+            return approvalService!.integrity();
+          } catch {
+            return { auditChain: { valid: false, entries: 0 }, fileSeal: null };
+          }
+        })();
+        return {
+          requests: requests.map((request) => ({
+            requestId: request.requestId,
+            actionClass: request.actionClass,
+            description: request.description,
+            requestedBy: request.requestedBy,
+            status: request.status,
+            decidedBy: request.decidedBy,
+            expiresAt: request.expiresAt,
+          })),
+          integrity,
+        };
+      });
+
+      ctx.actions.register("approval-request", async (params: Record<string, unknown>) => {
+        const request = await approvalService!.createRequest({
+          companyId: requiredString(params, "companyId"),
+          actionClass: requiredString(params, "actionClass") as never,
+          description: requiredString(params, "description"),
+          requestedBy: optionalString(params, "requestedBy") ?? "approval-center",
+          ttlSeconds: typeof params["ttlSeconds"] === "number" ? params["ttlSeconds"] : undefined,
+        });
+        return { requestId: request.requestId, status: request.status, expiresAt: request.expiresAt };
+      });
+
+      ctx.actions.register("approval-decide", async (params: Record<string, unknown>) => {
+        const request = await approvalService!.decide(
+          requiredString(params, "requestId"),
+          params["decision"] === "approved" ? "approved" : "denied",
+          optionalString(params, "decidedBy") ?? "approval-center",
+          optionalString(params, "reason"),
+        );
+        return { requestId: request.requestId, status: request.status, decidedBy: request.decidedBy };
+      });
+
+      ctx.actions.register("approval-check", async (params: Record<string, unknown>) => {
+        const companyId = requiredString(params, "companyId");
+        const actionClass = requiredString(params, "actionClass") as never;
+        return { approved: approvalService!.isApproved(companyId, actionClass) };
+      });
+      ctx.logger.info("approvals: ready (policy engine + approval center; internal work autonomous, sensitive classes gated)");
+    }
+
     // ── Workforce and parallel execution (Phase 7) ───────────────────────
     if (config.features.workforce) {
       const { WorkforceService } = await import("./workforce/service.js");
@@ -308,6 +371,9 @@ const plugin = definePlugin({
       const workforce = new WorkforceService({
         statePath: config.runtime.workforceStatePath ?? defaultWorkforceStatePath(),
         log: (line) => ctx.logger.info(line),
+        approvalEnforcement: approvalService
+          ? (companyId, actionClass) => (approvalService!.enforce(companyId, actionClass).action === "allow" ? "allow" : "deny")
+          : undefined,
       });
       await workforce.load();
 

@@ -209,3 +209,14 @@ workforce-status, plus the workforce-stats data key.
 `runtime.workforceStatePath` (default ~/.paperclip/awp/workforce-state.json)
 persists profiles, tasks and the durable admission ledger (atomic writes,
 owner-only permissions).
+
+## Phase 8 — approvals
+
+`features.approvals` ships enabled (Phase 8). The policy engine allows
+internal work autonomously and gates the seven sensitive action classes;
+the workforce admission path enforces the gate server-side. Worker actions:
+approval-request, approval-decide, approval-check; approvals data key
+serves the approval center panel (requests + tamper-evident audit status).
+`runtime.approvalStorePath` (default ~/.paperclip/awp/approvals.json)
+persists requests and the chained, sealed audit trail (atomic writes,
+owner-only permissions).

@@ -19,10 +19,9 @@ describe("platformConfigSchema defaults", () => {
     expect(config.providers.mistral?.credentialClass).toBe("paid");
     expect(config.providers.ollama?.credentialClass).toBe("free-local");
     expect(config.providers.groq?.credentialClass).toBe("free");
-    // Features activate with their phases: memory (Phase 5), research
-    // (Phase 6) and workforce (Phase 7) ship enabled; the approval center and
-    // observability surfaces follow.
-    expect(config.features).toEqual({ memory: true, research: true, workforce: true, approvals: false, observability: false });
+    // Features activate with their phases: memory (5), research (6),
+    // workforce (7) and approvals (8) ship enabled; observability follows.
+    expect(config.features).toEqual({ memory: true, research: true, workforce: true, approvals: true, observability: false });
     // Phase 5 memory defaults.
     expect(config.memory.localEmbeddingOptIn).toBe(false);
     expect(config.memory.defaultTtlDays).toBe(180);

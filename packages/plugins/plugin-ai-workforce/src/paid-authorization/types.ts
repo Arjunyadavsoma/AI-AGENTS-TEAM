@@ -55,7 +55,21 @@ export type AuthorizationDecision =
   | { authorized: true; record: PaidAuthorizationRecord }
   | { authorized: false; reason: AuthorizationDenyReason; detail?: string };
 
-export type AuditAction = "grant" | "revoke" | "verify" | "verify-denied" | "grant-error";
+/**
+ * Audit actions. The first five are paid-authorization lifecycle events; the
+ * last four are the Phase 8 approval-center events, which share the same
+ * hash-chained audit type.
+ */
+export type AuditAction =
+  | "grant"
+  | "revoke"
+  | "verify"
+  | "verify-denied"
+  | "grant-error"
+  | "request"
+  | "approve"
+  | "deny"
+  | "enforce";
 
 export interface AuditEntry {
   at: string;

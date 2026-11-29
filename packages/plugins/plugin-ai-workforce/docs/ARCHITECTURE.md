@@ -292,3 +292,18 @@ approval-required error until the Phase 8 approval center; and the admission
 ledger refuses duplicate external actions after a restart — the
 restart-chaos test reconstructs the service over the same state file and
 verifies the replay is refused.
+
+## Phase 8 — approval policies and autonomy enforcement
+
+The policy engine classifies actions: internal work runs autonomously; the
+seven sensitive action classes (external communication, public publishing,
+production deployment, destructive operations, financial commitments, paid
+API usage, production data changes) require human approval. The approval
+center persists requests with a hash-chained, sealed audit trail — the same
+tamper-evidence the paid authorizations use — and the enforcement hook wires
+the workforce admission gates: a gated action is blocked without an
+approved, unexpired request, and the Phase 7 fail-closed stub became an
+approvable workflow. Approvals expire (default 24h, hard max 7 days) —
+stale approvals never gate-pass. Secret-shaped descriptions are rejected
+from approval requests. The Provider Hub carries an Approvals panel
+(pending list, approve/deny, audit-verified badge).

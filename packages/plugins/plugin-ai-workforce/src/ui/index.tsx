@@ -82,6 +82,19 @@ interface RoutingView {
   strategy: string;
 }
 
+interface ApprovalsView {
+  requests: Array<{
+    requestId: string;
+    actionClass: string;
+    description: string;
+    requestedBy: string;
+    status: string;
+    decidedBy?: string;
+    expiresAt: string;
+  }>;
+  integrity: { auditChain: { valid: boolean; entries: number }; fileSeal: boolean | null };
+}
+
 const CLASS_BADGES: Record<string, string> = {
   free: "#1a7f37",
   "free-local": "#6b7280",
@@ -101,11 +114,14 @@ const OUTCOME_COLORS: Record<string, string> = {
 export function ProviderHubPage(_props: PluginPageProps) {
   const providersQuery = usePluginData<SnapshotView>("providers", {});
   const routingQuery = usePluginData<RoutingView>("routing", {});
+  const approvalsQuery = usePluginData<ApprovalsView>("approvals", {});
   const testConnection = usePluginAction("test-connection");
   const setProviderEnabled = usePluginAction("set-provider-enabled");
   const refreshModels = usePluginAction("refresh-models");
   const validateCredential = usePluginAction("validate-credential");
   const setCredentialEnabled = usePluginAction("set-credential-enabled");
+  const approvalRequest = usePluginAction("approval-request");
+  const approvalDecide = usePluginAction("approval-decide");
   const [pending, setPending] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -128,6 +144,24 @@ export function ProviderHubPage(_props: PluginPageProps) {
       setMessage(`${label}: ${detail}`);
       await providersQuery.refresh?.();
       await routingQuery.refresh?.();
+    } catch (error) {
+      setMessage(`${label} failed: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      setPending(null);
+    }
+  }
+
+  async function runApproval(
+    label: string,
+    action: (params: Record<string, unknown>) => Promise<unknown>,
+    params: Record<string, unknown>,
+  ): Promise<void> {
+    setPending(label);
+    setMessage(null);
+    try {
+      await action(params);
+      setMessage(`${label}: done`);
+      await approvalsQuery.refresh?.();
     } catch (error) {
       setMessage(`${label} failed: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
@@ -359,6 +393,69 @@ export function ProviderHubPage(_props: PluginPageProps) {
           </article>
         ))}
       </div>
+
+      <section style={cardStyle}>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+          <h3 style={{ margin: 0, fontSize: 15 }}>Approvals</h3>
+          <span style={{ ...badgeStyle, background: "#0969da" }}>
+            audit: {approvalsQuery.data?.integrity.auditChain.valid ? "verified" : "unverified"}
+          </span>
+          <span style={{ color: "#57606a", fontSize: 12 }}>
+            internal work is autonomous; sensitive action classes require approval
+          </span>
+        </div>
+        {approvalsQuery.error ? (
+          <div style={{ marginTop: 8, fontSize: 12, color: "#57606a" }}>Approvals unavailable: {String(approvalsQuery.error)}</div>
+        ) : (approvalsQuery.data?.requests ?? []).length === 0 ? (
+          <div style={{ marginTop: 8, fontSize: 12, color: "#57606a" }}>No approval requests yet.</div>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 10 }}>
+            {(approvalsQuery.data?.requests ?? []).slice(0, 10).map((request) => (
+              <div key={request.requestId} style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", fontSize: 12 }}>
+                <span
+                  style={{
+                    ...badgeStyle,
+                    background: request.status === "approved" ? "#1a7f37" : request.status === "pending" ? "#9a6700" : "#cf222e",
+                  }}
+                >
+                  {request.status}
+                </span>
+                <strong>{request.actionClass}</strong>
+                <span style={{ color: "#333", flex: 1, minWidth: 200 }}>{request.description.slice(0, 120)}</span>
+                <span style={{ color: "#57606a" }}>by {request.requestedBy}</span>
+                {request.status === "pending" ? (
+                  <span style={{ display: "flex", gap: 6 }}>
+                    <button
+                      style={buttonStyle}
+                      disabled={pending !== null}
+                      onClick={() =>
+                        void runApproval("approval-decide", approvalDecide, {
+                          requestId: request.requestId,
+                          decision: "approved",
+                        })
+                      }
+                    >
+                      Approve
+                    </button>
+                    <button
+                      style={buttonStyle}
+                      disabled={pending !== null}
+                      onClick={() =>
+                        void runApproval("approval-decide", approvalDecide, {
+                          requestId: request.requestId,
+                          decision: "denied",
+                        })
+                      }
+                    >
+                      Deny
+                    </button>
+                  </span>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       <section style={cardStyle}>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
