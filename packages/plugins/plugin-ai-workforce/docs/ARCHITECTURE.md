@@ -351,3 +351,21 @@ citation verification) and approvals (status counts, tamper-evident audit
 chain state). Unavailable surfaces render as explicitly unavailable —
 nothing is zero-filled or fabricated. The `operations` data key is
 company-scoped; every panel traces to a live service.
+
+## Phase 10 — worker and infrastructure reliability
+
+Provider-neutral durability: a persistent task queue
+(src/reliability/queue.ts) with append-only JSONL persistence, retry with
+capped exponential backoff, dead-lettering after max attempts, claim leases
+so a crashed worker's in-flight tasks expire back to pending, and full
+restart recovery (the enqueue log carries kind + payload + retry policy;
+replayed claims carry leases). Graceful shutdown (settle) waits for in-flight
+processing within the host's shutdown budget. Backup/restore
+(src/reliability/backup.ts) archives every durable state file (activation,
+paid authorizations, approvals, workforce, research records, task queue)
+into a single owner-permissions JSON archive and restores verbatim — with a
+pre-restore safety copy so restore is reversible; archives are
+plugin-scoped and rejected cross-plugin. Worker actions: queue-enqueue,
+queue-drain, queue-dead-letter, backup-create, backup-restore; the
+queue-stats data key feeds real depth/in-flight/dead-letter counters to the
+operations dashboard.

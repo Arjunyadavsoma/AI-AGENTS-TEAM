@@ -238,3 +238,14 @@ features.observability stays config-gated; the Operations page ships at
 /<companyPrefix>/operations via the `operations` data key (real service
 state: providers, credentials, routing, quota pools, workforce, research,
 approvals — unavailable surfaces marked honestly).
+
+## Phase 10 — reliability
+
+Durable task queue (runtime.taskQueuePath, default
+~/.paperclip/awp/task-queue.jsonl): retries with capped backoff, dead-letters
+after max attempts (default 3), crashed-worker claims expire by lease,
+restart recovery replays the full log. Backup/restore: backup-create writes
+an archive of every durable state file to ~/.paperclip/awp/backups/;
+backup-restore writes it back after preserving the current state as a
+pre-restore safety copy (restore is reversible; cross-plugin archives are
+rejected).
