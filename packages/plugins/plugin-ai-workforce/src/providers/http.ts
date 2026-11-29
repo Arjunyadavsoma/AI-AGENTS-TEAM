@@ -66,6 +66,41 @@ export class ProviderHttpClient {
   }
 
   async request(request: ProviderHttpRequest): Promise<ProviderHttpResponse> {
+    const response = await this.fetchWithRetries(request);
+    const headers: Record<string, string> = {};
+    response.headers.forEach((value, name) => {
+      headers[name.toLowerCase()] = value;
+    });
+    const bodyText = await response.text();
+    let parsedJson: unknown = null;
+    let jsonParsed = false;
+    return {
+      status: response.status,
+      headers,
+      bodyText,
+      json() {
+        if (!jsonParsed) {
+          jsonParsed = true;
+          try {
+            parsedJson = bodyText === "" ? null : JSON.parse(bodyText);
+          } catch {
+            parsedJson = null;
+          }
+        }
+        return parsedJson;
+      },
+    };
+  }
+
+  /**
+   * Streaming path: identical retry/timeout/error handling, but returns the
+   * raw Response with its body unconsumed, for SSE iteration.
+   */
+  async requestStream(request: ProviderHttpRequest): Promise<Response> {
+    return this.fetchWithRetries(request);
+  }
+
+  private async fetchWithRetries(request: ProviderHttpRequest): Promise<Response> {
     let attempt = 0;
     for (;;) {
       attempt += 1;
@@ -130,29 +165,7 @@ export class ProviderHttpClient {
         });
       }
 
-      const headers: Record<string, string> = {};
-      response.headers.forEach((value, name) => {
-        headers[name.toLowerCase()] = value;
-      });
-      const bodyText = await response.text();
-      let parsedJson: unknown = null;
-      let jsonParsed = false;
-      return {
-        status: response.status,
-        headers,
-        bodyText,
-        json() {
-          if (!jsonParsed) {
-            jsonParsed = true;
-            try {
-              parsedJson = bodyText === "" ? null : JSON.parse(bodyText);
-            } catch {
-              parsedJson = null;
-            }
-          }
-          return parsedJson;
-        },
-      };
+      return response;
     }
   }
 

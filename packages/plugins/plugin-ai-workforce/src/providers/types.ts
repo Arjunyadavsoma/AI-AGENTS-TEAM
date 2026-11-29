@@ -10,9 +10,18 @@ export type ProviderId = string;
 
 // ─── Generation requests ─────────────────────────────────────────────────────
 
+export interface ToolCall {
+  id: string;
+  name: string;
+  /** JSON-encoded argument string (text, because streams deliver partial JSON). */
+  arguments: string;
+}
+
 export interface GenerationMessage {
   role: "system" | "user" | "assistant" | "tool";
   content: string;
+  /** For role "assistant": tool calls the assistant made in this turn. */
+  toolCalls?: ToolCall[];
   /** For role "tool": the tool's name (Gemini's native API requires it). */
   toolName?: string;
   /** For role "tool": the id of the tool call this result responds to. */
@@ -48,13 +57,6 @@ export interface GenerationRequest {
 }
 
 // ─── Generation results ─────────────────────────────────────────────────────
-
-export interface ToolCall {
-  id: string;
-  name: string;
-  /** JSON-encoded argument string (text, because streams deliver partial JSON). */
-  arguments: string;
-}
 
 export interface TokenUsage {
   inputTokens: number;
