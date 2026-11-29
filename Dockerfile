@@ -75,6 +75,9 @@ COPY packages/adapters/openclaw-gateway/package.json packages/adapters/openclaw-
 COPY packages/adapters/opencode-local/package.json packages/adapters/opencode-local/
 COPY packages/adapters/pi-local/package.json packages/adapters/pi-local/
 COPY packages/plugins/sdk/package.json packages/plugins/sdk/
+# AI Workforce plugin (Phase 12/13): a workspace member in pnpm-lock.yaml —
+# the frozen install fails without its manifest in the deps stage.
+COPY packages/plugins/plugin-ai-workforce/package.json packages/plugins/plugin-ai-workforce/
 COPY --parents packages/plugins/sandbox-providers/./*/package.json packages/plugins/sandbox-providers/
 COPY packages/plugins/paperclip-plugin-fake-sandbox/package.json packages/plugins/paperclip-plugin-fake-sandbox/
 COPY packages/plugins/plugin-llm-wiki/package.json packages/plugins/plugin-llm-wiki/
@@ -328,6 +331,9 @@ RUN node server/scripts/prepare-runner-vendor.mjs
 ARG PAPERCLIP_BUILD_COMMIT=""
 RUN pnpm --filter @paperclipai/ui build
 RUN pnpm --filter @paperclipai/plugin-sdk build
+# AI Workforce plugin (Phase 12/13): build its dist into the image so the
+# production container can install it from the local path with no network.
+RUN pnpm --filter @paperclipai/plugin-ai-workforce build
 # The server build runs scripts/write-build-stamp.mjs, which stamps the built
 # commit into dist/build-info.json. The build context has no .git, so the
 # script reads PAPERCLIP_BUILD_COMMIT instead. Docker exposes an ARG to the

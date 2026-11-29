@@ -1,0 +1,73 @@
+# Render Blueprint — Paperclip AI Workforce (Phase 13)
+#
+# Deploys the AI-enabled application as ONE web service plus ONE managed
+# PostgreSQL. The architecture needs no separate background worker service:
+# the plugin worker, durable task queue, scheduled jobs and agent-runner
+# spawning all run inside the server process (verified against the upstream
+# architecture in docs/deploy/ and Phase 12's live verification).
+#
+# Costs: this blueprint defaults to Render's FREE plans so nothing is
+# purchased without explicit authorization. Honest limitations:
+#   - The free web plan (0.1 CPU / 512 MB) is below what the embedded runtime
+#     uses under load (upstream sets NODE_OPTIONS=--max-old-space-size=4096);
+#     expect the first real workload to need plan "0.5c-512mb" or "1c-2g".
+#   - Free web services cannot attach persistent disks. Without a disk,
+#     /paperclip (instance config, onboard state, plugin file-backed stores)
+#     is EPHEMERAL: it resets on redeploy and restart. For persistence,
+#     upgrade the plan and uncomment the disk block below.
+#   - Free PostgreSQL is 256 MB / 1 GB storage: fine for verification, small
+#     for production data.
+#
+# Secrets: this file contains NO credentials. The database credentials are
+# injected by Render via fromDatabase. The Cloudflare token mentioned in chat
+# must NOT be used here. AI provider keys are added LATER at runtime through
+# Settings -> AI Providers -> API Key Vault (no redeploy needed).
+
+services:
+  - type: web
+    name: paperclip-ai-workforce
+    runtime: docker
+    plan: free # upgrade to 0.5c-512mb / 1c-2g when authorized (see notes above)
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    autoDeploy: true
+    # Uncomment ONLY together with a paid plan (free instances reject disks):
+    # disk:
+    #   name: paperclip-home
+    #   mountPath: /paperclip
+    #   sizeGB: 5
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: paperclip-db
+          property: connectionString
+      # Direct connection (not connectionPoolString): this service is the only
+      # client and migrations must not traverse transaction-mode pooling.
+      - key: PAPERCLIP_DEPLOYMENT_MODE
+        value: authenticated
+      - key: PAPERCLIP_DEPLOYMENT_EXPOSURE
+        value: public
+      # Internet-facing URL (authenticated public mode refuses to start
+      # without it). The service name makes this URL deterministic; if Render
+      # appends a suffix, set the real URL after the first deploy.
+      - key: PAPERCLIP_PUBLIC_URL
+        value: https://paperclip-ai-workforce.onrender.com
+      # Staging: apply migrations at boot. Upstream migration safety gates
+      # remain active: additive drizzle semantics, refuse-to-start on stale
+      # schema, no destructive operations (docs/deploy/database.md). For any
+      # real production environment, remove this and run migrations through a
+      # reviewed release step instead.
+      - key: PAPERCLIP_MIGRATION_AUTO_APPLY
+        value: "true"
+      # AI providers are configured LATER at runtime through the API Key
+      # Vault. Deliberately NOT set here: GROQ_API_KEY, GEMINI_API_KEY,
+      # OPENROUTER_API_KEY, and every paid provider key. The application
+      # boots cleanly with zero provider credentials (Phase D verification).
+
+databases:
+  - name: paperclip-db
+    databaseName: paperclip
+    user: paperclip
+    plan: free # upgrade when authorized; free = 0.1 CPU / 256 MB / 1 GB
+    postgresMajorVersion: "16"
